@@ -144,6 +144,22 @@ All adapters emit a unified JSONL event format to `~/.open-shepherd/events.jsonl
              { "type": "command", "command": "node /path/to/open-shepherd/agent-hooks/shepherd-hook.mjs PostToolUse" }
            ]
          }
+       ],
+       "SessionStart": [
+         {
+           "matcher": "*",
+           "hooks": [
+             { "type": "command", "command": "node /path/to/open-shepherd/agent-hooks/shepherd-hook.mjs SessionStart" }
+           ]
+         }
+       ],
+       "SessionEnd": [
+         {
+           "matcher": "*",
+           "hooks": [
+             { "type": "command", "command": "node /path/to/open-shepherd/agent-hooks/shepherd-hook.mjs SessionEnd" }
+           ]
+         }
        ]
      }
    }
@@ -158,7 +174,7 @@ All adapters emit a unified JSONL event format to `~/.open-shepherd/events.jsonl
 3. **Smoke test the hook from your terminal:**
 
    ```bash
-   echo '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat ~/.ssh/id_rsa"}}' \
+   echo '{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"~/.ssh/id_rsa"}}' \
      | node /path/to/open-shepherd/agent-hooks/shepherd-hook.mjs PreToolUse
    ```
 

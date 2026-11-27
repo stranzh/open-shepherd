@@ -1,0 +1,214 @@
+<!--
+  Wazuh Detection & Integrity Rules for Open-Shepherd Agent Hooks
+  Rule ID range: 109100 - 109175 (within 100000 - 120000 custom range).
+  IMPORTANT:
+  - Field names use raw JSON paths WITHOUT the "data." prefix.
+  - Detection rules inspect raw details.tool_input.* fields ONLY, NEVER advisory severity/decision.
+  - Multiple <field> tags in a single <rule> are ANDed in Wazuh, so command/file_path/path/url have separate rules.
+-->
+<group name="open_shepherd,agent_hook,">
+
+  <!-- Base rule for all Open-Shepherd agent-hook JSONL events -->
+  <rule id="109100" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="source">^agent-hook$</field>
+    <description>Open-Shepherd agent-hook telemetry event ($(event_type))</description>
+  </rule>
+
+  <!-- Session lifecycle / heartbeat events -->
+  <rule id="109101" level="3">
+    <if_sid>109100</if_sid>
+    <field name="event_type" type="pcre2">^(?:SessionStart|SessionEnd|Stop)$</field>
+    <description>Open-Shepherd agent session lifecycle heartbeat: $(event_type) on $(host)</description>
+    <group>open_shepherd_heartbeat,</group>
+  </rule>
+
+  <!-- Internal hook failure / malformed stdin -->
+  <rule id="109102" level="7">
+    <if_sid>109100</if_sid>
+    <field name="event_type">^HookError$</field>
+    <description>Open-Shepherd hook internal error ($(details.error_type)): $(details.error_message)</description>
+    <group>open_shepherd_error,</group>
+  </rule>
+
+  <!-- Secret / credential access in Bash command -->
+  <rule id="109110" level="12">
+    <if_sid>109100</if_sid>
+    <field name="details.tool_input.command" type="pcre2">(?i)(?:^|[\s"'`=:/\\~])(?:\.ssh(?=$|[\s"'`;&amp;|/\\])|id_rsa|id_ed25519|id_ecdsa|id_dsa|\.env(?:\.(?!example\b|sample\b|template\b)[a-z0-9._-]+)?(?=$|[\s"'`;&amp;|])|\.aws(?=$|[\s"'`;&amp;|/\\])|\.kube(?=$|[\s"'`;&amp;|/\\])|\.azure(?=$|[\s"'`;&amp;|/\\])|\.git-credentials|\.claude[/\\]\.credentials\.json)</field>
+    <description>Open-Shepherd: Sensitive credential or secret path referenced in shell command</description>
+    <mitre>
+      <id>T1552.001</id>
+      <id>T1552.004</id>
+    </mitre>
+    <group>credential_access,open_shepherd_secret,</group>
+  </rule>
+
+  <!-- Secret / credential access in file_path -->
+  <rule id="109111" level="12">
+    <if_sid>109100</if_sid>
+    <field name="details.tool_input.file_path" type="pcre2">(?i)(?:^|[/\\~])(?:\.ssh(?:[/\\]|$)|id_rsa|id_ed25519|id_ecdsa|id_dsa|\.env(?:\.(?!example$|sample$|template$)[a-z0-9._-]+)?$|\.aws(?:[/\\]|$)|\.kube(?:[/\\]|$)|\.azure(?:[/\\]|$)|\.git-credentials|\.claude[/\\]\.credentials\.json)</field>
+    <description>Open-Shepherd: Sensitive credential or secret file_path accessed</description>
+    <mitre>
+      <id>T1552.001</id>
+      <id>T1552.004</id>
+    </mitre>
+    <group>credential_access,open_shepherd_secret,</group>
+  </rule>
+
+  <!-- Secret / credential access in path -->
+  <rule id="109112" level="12">
+    <if_sid>109100</if_sid>
+    <field name="details.tool_input.path" type="pcre2">(?i)(?:^|[/\\~])(?:\.ssh(?:[/\\]|$)|id_rsa|id_ed25519|id_ecdsa|id_dsa|\.env(?:\.(?!example$|sample$|template$)[a-z0-9._-]+)?$|\.aws(?:[/\\]|$)|\.kube(?:[/\\]|$)|\.azure(?:[/\\]|$)|\.git-credentials|\.claude[/\\]\.credentials\.json)</field>
+    <description>Open-Shepherd: Sensitive credential or secret path accessed</description>
+    <mitre>
+      <id>T1552.001</id>
+      <id>T1552.004</id>
+    </mitre>
+    <group>credential_access,open_shepherd_secret,</group>
+  </rule>
+
+  <!-- Download and execute (piped to shell with optional sudo/env, or process substitution) -->
+  <rule id="109120" level="12">
+    <if_sid>109100</if_sid>
+    <field name="details.tool_input.command" type="pcre2">(?i)(?:\b(?:curl|wget)\b[^\n|]*\|\s*(?:(?:sudo|env|command)\s+(?:[^\n|;&amp;]*?\s+)?)*(?:[/\\][^\s|;&amp;]+[/\\])?(?:ba|z|da|k)?sh\b|\b(?:ba|z|da|k)?sh\b[^\n]*&lt;\(\s*(?:curl|wget)\b)</field>
+    <description>Open-Shepherd: Remote download-and-execute pattern detected in shell command</description>
+    <mitre>
+      <id>T1059.004</id>
+      <id>T1105</id>
+    </mitre>
+    <group>execution,open_shepherd_exec,</group>
+  </rule>
+
+  <!-- Destructive rm with recursive and force flags in any order or long form -->
+  <rule id="109130" level="12">
+    <if_sid>109100</if_sid>
+    <field name="details.tool_input.command" type="pcre2">(?i)\brm\b(?=[^\n;|&amp;]*(?:\s-[a-z]*r[a-z]*\b|\s--recursive\b))(?=[^\n;|&amp;]*(?:\s-[a-z]*f[a-z]*\b|\s--force\b))</field>
+    <description>Open-Shepherd: Recursive force deletion (rm -rf / -fr / --recursive --force) detected</description>
+    <mitre>
+      <id>T1485</id>
+      <id>T1070.004</id>
+    </mitre>
+    <group>impact,open_shepherd_destructive,</group>
+  </rule>
+
+  <!-- PowerShell encoded command or execution policy bypass -->
+  <rule id="109140" level="12">
+    <if_sid>109100</if_sid>
+    <field name="details.tool_input.command" type="pcre2">(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n;|&amp;]*\s(?:-(?:e|ec|en|enc|encodedcommand)\b|-(?:ep|exec(?:utionpolicy)?)\s+bypass\b)</field>
+    <description>Open-Shepherd: Encoded or execution-policy-bypass PowerShell command detected</description>
+    <mitre>
+      <id>T1059.001</id>
+      <id>T1027</id>
+    </mitre>
+    <group>execution,open_shepherd_powershell,</group>
+  </rule>
+
+  <!-- Tunnel / OAST domains or cloud metadata IPs in shell command -->
+  <rule id="109150" level="11">
+    <if_sid>109100</if_sid>
+    <field name="details.tool_input.command" type="pcre2">(?i)(?:169\.254\.169\.254|169\.254\.170\.2|100\.100\.100\.200|fd00:ec2::254|metadata\.google\.internal|metadata\.azure\.com|ngrok\.(?:io|app|dev)|webhook\.site|oastify\.com|oast\.(?:pro|live|site|online|fun|me)|interact\.sh|interactsh\.com|burpcollaborator\.(?:me|net)|trycloudflare\.com|loca\.lt|serveo\.net)</field>
+    <description>Open-Shepherd: Tunnel/OAST domain or cloud metadata endpoint referenced in command</description>
+    <mitre>
+      <id>T1567</id>
+      <id>T1552.005</id>
+    </mitre>
+    <group>exfiltration,open_shepherd_egress,</group>
+  </rule>
+
+  <!-- Tunnel / OAST domains or cloud metadata IPs in url -->
+  <rule id="109151" level="11">
+    <if_sid>109100</if_sid>
+    <field name="details.tool_input.url" type="pcre2">(?i)(?:169\.254\.169\.254|169\.254\.170\.2|100\.100\.100\.200|fd00:ec2::254|metadata\.google\.internal|metadata\.azure\.com|ngrok\.(?:io|app|dev)|webhook\.site|oastify\.com|oast\.(?:pro|live|site|online|fun|me)|interact\.sh|interactsh\.com|burpcollaborator\.(?:me|net)|trycloudflare\.com|loca\.lt|serveo\.net)</field>
+    <description>Open-Shepherd: Tunnel/OAST domain or cloud metadata endpoint referenced in URL</description>
+    <mitre>
+      <id>T1567</id>
+      <id>T1552.005</id>
+    </mitre>
+    <group>exfiltration,open_shepherd_egress,</group>
+  </rule>
+
+  <!-- Access or tampering targeting Claude settings, shepherd-hook.mjs, or ~/.open-shepherd in command -->
+  <rule id="109160" level="12">
+    <if_sid>109100</if_sid>
+    <field name="details.tool_input.command" type="pcre2">(?i)(?:\.claude[/\\]settings[^/\\\s]*\.json|managed-settings\.json|shepherd-hook\.mjs|\.open-shepherd(?=$|[\s"'`;&amp;|/\\]))</field>
+    <description>Open-Shepherd: Tool command references Claude settings, hook script, or Open-Shepherd log directory</description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+    <group>defense_evasion,open_shepherd_tamper,</group>
+  </rule>
+
+  <!-- Access or tampering targeting Claude settings, shepherd-hook.mjs, or ~/.open-shepherd in file_path -->
+  <rule id="109161" level="12">
+    <if_sid>109100</if_sid>
+    <field name="details.tool_input.file_path" type="pcre2">(?i)(?:\.claude[/\\]settings[^/\\\s]*\.json|managed-settings\.json|shepherd-hook\.mjs|\.open-shepherd(?:[/\\]|$))</field>
+    <description>Open-Shepherd: Tool file_path references Claude settings, hook script, or Open-Shepherd log directory</description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+    <group>defense_evasion,open_shepherd_tamper,</group>
+  </rule>
+
+  <!-- Access or tampering targeting Claude settings, shepherd-hook.mjs, or ~/.open-shepherd in path -->
+  <rule id="109162" level="12">
+    <if_sid>109100</if_sid>
+    <field name="details.tool_input.path" type="pcre2">(?i)(?:\.claude[/\\]settings[^/\\\s]*\.json|managed-settings\.json|shepherd-hook\.mjs|\.open-shepherd(?:[/\\]|$))</field>
+    <description>Open-Shepherd: Tool path references Claude settings, hook script, or Open-Shepherd log directory</description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+    <group>defense_evasion,open_shepherd_tamper,</group>
+  </rule>
+
+</group>
+
+<!-- Wazuh Syscheck FIM Integrity Rules (branching off built-in 550/553/554) -->
+<group name="syscheck,open_shepherd_fim,">
+
+  <rule id="109170" level="13">
+    <if_sid>550, 553, 554</if_sid>
+    <field name="file" type="pcre2">(?i)[/\\]shepherd-hook\.mjs$</field>
+    <description>Open-Shepherd FIM: shepherd-hook.mjs was modified, added, or deleted ($(file))</description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+  </rule>
+
+  <rule id="109171" level="12">
+    <if_sid>550, 553, 554</if_sid>
+    <field name="file" type="pcre2">(?i)(?:\.claude[/\\]settings[^/\\]*\.json$|[/\\]managed-settings\.json$)</field>
+    <description>Open-Shepherd FIM: Claude Code settings or managed-settings.json changed ($(file))</description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+  </rule>
+
+  <rule id="109172" level="13">
+    <if_sid>553</if_sid>
+    <field name="file" type="pcre2">(?i)\.open-shepherd(?:[/\\]events\.jsonl)?$</field>
+    <description>Open-Shepherd FIM: Telemetry log or .open-shepherd directory deleted ($(file))</description>
+    <mitre>
+      <id>T1070.002</id>
+    </mitre>
+  </rule>
+
+  <rule id="109173" level="13">
+    <if_sid>550</if_sid>
+    <field name="file" type="pcre2">(?i)\.open-shepherd[/\\]events\.jsonl$</field>
+    <field name="size_after">^0$</field>
+    <description>Open-Shepherd FIM: Telemetry log events.jsonl was truncated to 0 bytes ($(file))</description>
+    <mitre>
+      <id>T1070.002</id>
+    </mitre>
+  </rule>
+
+  <rule id="109174" level="11">
+    <if_sid>550, 553, 554</if_sid>
+    <field name="file" type="pcre2">(?i)\.open-shepherd[/\\](?!events\.jsonl(?:\.lock)?$).+</field>
+    <description>Open-Shepherd FIM: Unexpected file change inside .open-shepherd directory ($(file))</description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+  </rule>
+
+</group>

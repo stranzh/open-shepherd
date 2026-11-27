@@ -1,0 +1,71 @@
+<!--
+  Wazuh Agent Configuration for Open-Shepherd Telemetry & FIM
+  Deploy via /var/ossec/etc/shared/<group>/agent.conf or append to local ossec.conf.
+  See docs/AUDIT.md for trade-offs between per-user wildcard paths and OPEN_SHEPHERD_LOG.
+-->
+<agent_config os="linux">
+  <!-- Option A (default): Per-user home wildcard -->
+  <localfile>
+    <location>/home/*/.open-shepherd/events.jsonl</location>
+    <log_format>json</log_format>
+  </localfile>
+
+  <!-- Also cover root user if root runs CLI agents -->
+  <localfile>
+    <location>/root/.open-shepherd/events.jsonl</location>
+    <log_format>json</log_format>
+  </localfile>
+
+  <!--
+    Option B (hardened centralized path when OPEN_SHEPHERD_LOG=/var/log/open-shepherd/events.jsonl):
+    <localfile>
+      <location>/var/log/open-shepherd/events.jsonl</location>
+      <log_format>json</log_format>
+    </localfile>
+  -->
+
+  <syscheck>
+    <!-- Monitor hook script integrity (adjust path to your deployment location) -->
+    <directories check_all="yes" realtime="yes" report_changes="yes">/opt/open-shepherd/agent-hooks</directories>
+
+    <!-- Monitor enterprise managed-settings.json -->
+    <directories check_all="yes" realtime="yes" report_changes="yes">/etc/claude-code</directories>
+
+    <!-- Monitor user Claude settings and Open-Shepherd log directory -->
+    <directories check_all="yes" realtime="yes" report_changes="yes" restrict="settings.*\.json$">/home/*/.claude</directories>
+    <directories check_all="yes" realtime="yes">/home/*/.open-shepherd</directories>
+    <!-- Prevent FIM diff storage of log contents (hashes and size_after still tracked) -->
+    <nodiff type="sregex">\.open-shepherd/events\.jsonl$</nodiff>
+    <ignore type="sregex">\.open-shepherd/events\.jsonl\.lock$</ignore>
+  </syscheck>
+</agent_config>
+
+<agent_config os="windows">
+  <!-- Option A (default): Per-user wildcard (Wazuh Windows agent supports '*' up to 1000 files) -->
+  <localfile>
+    <location>C:\Users\*\.open-shepherd\events.jsonl</location>
+    <log_format>json</log_format>
+  </localfile>
+
+  <!--
+    Option B (hardened centralized path when OPEN_SHEPHERD_LOG=C:\ProgramData\OpenShepherd\logs\events.jsonl):
+    <localfile>
+      <location>C:\ProgramData\OpenShepherd\logs\events.jsonl</location>
+      <log_format>json</log_format>
+    </localfile>
+  -->
+
+  <syscheck>
+    <!-- Monitor hook script integrity (adjust path to your deployment location) -->
+    <directories check_all="yes" realtime="yes" report_changes="yes">C:\Program Files\OpenShepherd\agent-hooks</directories>
+
+    <!-- Monitor enterprise managed-settings.json -->
+    <directories check_all="yes" realtime="yes" report_changes="yes">C:\Program Files\ClaudeCode</directories>
+
+    <!-- Monitor user Claude settings and Open-Shepherd log directory -->
+    <directories check_all="yes" realtime="yes" report_changes="yes" restrict="settings.*\.json$">C:\Users\*\.claude</directories>
+    <directories check_all="yes" realtime="yes">C:\Users\*\.open-shepherd</directories>
+    <nodiff type="sregex">\.open-shepherd\\events\.jsonl$</nodiff>
+    <ignore type="sregex">\.open-shepherd\\events\.jsonl\.lock$</ignore>
+  </syscheck>
+</agent_config>

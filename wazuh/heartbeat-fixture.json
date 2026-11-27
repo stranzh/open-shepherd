@@ -1,0 +1,8 @@
+{
+  "now": "2026-11-27T12:00:00.000Z",
+  "expected_hosts": [
+    { "key": "dev-laptop-01", "last_seen": 1795770000000 },
+    { "key": "dev-laptop-02", "last_seen": 1795651200000 }
+  ],
+  "recent_buckets": [{ "key": "dev-laptop-01", "last_seen": { "value": 1795770000000 } }]
+}
