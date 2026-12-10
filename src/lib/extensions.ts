@@ -4,28 +4,11 @@
 
 import * as vscode from 'vscode';
 import { Logger } from './logger';
+import { ExtensionDescriptor, ExtensionPackageJSON } from './runtime-host';
 
-export interface ExtensionPackageJSON {
-  name?: string;
-  description?: string;
-  publisher?: string;
-  version?: string;
-  category?: string;
-  repository?: string | { url?: string };
-  homepage?: string;
-  activationEvents?: string[];
-  contributes?: { commands?: { command: string; title?: string; when?: string }[] };
-  scripts?: Record<string, string>;
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-}
-export interface Extension {
-  id: string; // Versioned ID: "publisher.name-1.0.0"
-  displayName: string; // Non-versioned: "publisher.name"
-  isActive: boolean;
-  isBuiltIn: boolean;
-  extensionPath: string;
-  packageJSON?: ExtensionPackageJSON;
+export { ExtensionPackageJSON };
+
+export interface Extension extends ExtensionDescriptor {
   extensionKind?: vscode.ExtensionKind; // Where the extension runs
 }
 

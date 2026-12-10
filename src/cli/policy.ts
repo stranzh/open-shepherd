@@ -8,6 +8,7 @@ import {
   WorkspaceFinding,
   WorkspaceRuleType,
 } from '../detection/workspace-rule-types';
+import { parseZedExtensionToml } from './inventory';
 
 export interface AuditEnterprisePoliciesOptions {
   linuxPolicyPath?: string;
@@ -51,6 +52,9 @@ const DEFAULT_EXTENSION_REL_DIRS = [
   path.join('.vscode-oss', 'extensions'),
   path.join('.windsurf', 'extensions'),
   path.join('.kiro', 'extensions'),
+  path.join('.local', 'share', 'zed', 'extensions', 'installed'),
+  path.join('Library', 'Application Support', 'Zed', 'extensions', 'installed'),
+  path.join('AppData', 'Local', 'Zed', 'extensions', 'installed'),
 ];
 
 const MCP_EXTENSION_HINT_RE = /(?:mcp|model-context-protocol|cline|roo-code|continue|copilot|cursor)/i;
@@ -267,9 +271,39 @@ export function analyzePolicyImpact(
     }
 
     for (const dirent of dirents) {
-      if (!dirent.isDirectory()) {
+      if (!dirent.isDirectory() && !dirent.isSymbolicLink()) {
         continue;
       }
+
+      const zedTomlPath = path.join(dir, dirent.name, 'extension.toml');
+      if (fs.existsSync(zedTomlPath)) {
+        try {
+          const parsed = parseZedExtensionToml(fs.readFileSync(zedTomlPath, 'utf8'));
+          const zedId = (parsed.id || dirent.name).toLowerCase();
+          const canonicalId = parsed.publisher ? `${parsed.publisher}.${zedId}` : zedId;
+          if (seen.has(canonicalId)) {
+            continue;
+          }
+          seen.add(canonicalId);
+
+          const isAllowed =
+            allowedExtensions.has(canonicalId) ||
+            allowedExtensions.has(zedId) ||
+            (parsed.publisher ? allowedPublishers.has(parsed.publisher) : false);
+          if (isAllowed) {
+            allowed.push(canonicalId);
+          } else {
+            blocked.push(canonicalId);
+            if (parsed.hasContextServers || MCP_EXTENSION_HINT_RE.test(canonicalId)) {
+              mcpBlocked.push(canonicalId);
+            }
+          }
+        } catch {
+          // Skip unreadable extension.toml
+        }
+        continue;
+      }
+
       const extId = normalizeExtensionId(dirent.name);
       if (!extId || seen.has(extId)) {
         continue;

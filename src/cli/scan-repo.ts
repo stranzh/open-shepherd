@@ -61,6 +61,7 @@ const RISKY_PATH_PATTERNS: RegExp[] = [
   /(?:^|\/)\.trae\/.+/,
   /(?:^|\/)\.qoder\/.+/,
   /(?:^|\/)\.zed\/.+/,
+  /(?:^|\/)\.rules$/,
   /(?:^|\/)opencode\.json$/,
   /(?:^|\/)\.opencode\/.+/,
   /(?:^|\/)package\.json$/,

@@ -69,6 +69,7 @@ const mockVscode = {
   ProcessExecution: MockProcessExecution,
   CustomExecution: MockCustomExecution,
   TaskScope: { Global: 1, Workspace: 2 },
+  ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
   ExtensionKind: { UI: 1, Workspace: 2 },
   ExtensionMode: { Production: 1, Development: 2, Test: 3 },
   StatusBarAlignment: { Left: 1, Right: 2 },

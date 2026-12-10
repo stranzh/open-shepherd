@@ -24,9 +24,12 @@ cspell.json
 graphify-out/**
 .agents/**
 
-# Extension-only assets (not needed by the CLI)
-agent-hooks/**
+# Extension-only assets (keep runtime hook/MCP spokes for npm CLI bootstrap)
+agent-hooks/*.test.mjs
+agent-hooks/*.example.json
 neovim-plugin/**
+zed-plugin/*.test.mjs
+zed-plugin/*.example.json
 resources/**
 docs/**
 

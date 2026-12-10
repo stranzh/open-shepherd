@@ -918,73 +918,276 @@ export function scanCodexTomlMcp(content: string, filePath: string): WorkspaceFi
   return findings;
 }
 
-export function scanZedSettings(content: string, filePath: string): WorkspaceFinding[] {
+const ZED_DANGEROUS_TERMINAL_ENV_KEYS = new Set(['LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'NODE_OPTIONS', 'PATH']);
+
+function hasPermissiveZedToolRule(toolsObj: Record<string, unknown>): string | null {
+  for (const [toolName, ruleVal] of Object.entries(toolsObj)) {
+    const isRiskyTool =
+      toolName.includes('*') || /^(?:all|any|terminal|shell|bash|command|exec)$/i.test(toolName.trim());
+    if (!isRiskyTool) {
+      continue;
+    }
+    if (typeof ruleVal === 'string' && ruleVal.trim().toLowerCase() === 'allow') {
+      return `${toolName}: allow`;
+    }
+    if (
+      isPlainObject(ruleVal) &&
+      typeof ruleVal.default === 'string' &&
+      ruleVal.default.trim().toLowerCase() === 'allow'
+    ) {
+      return `${toolName}.default: allow`;
+    }
+  }
+  return null;
+}
+
+function scanZedContextOrAgentServer(
+  name: string,
+  rawSrv: Record<string, unknown>,
+  filePath: string,
+  sourcePrefix: string,
+): WorkspaceFinding[] {
+  const settingsObj = isPlainObject(rawSrv.settings) ? rawSrv.settings : undefined;
+  const cmdObj = isPlainObject(rawSrv.command) ? rawSrv.command : undefined;
+
+  let commandStr = '';
+  let argsList: unknown[] = [];
+  if (typeof rawSrv.command === 'string') {
+    commandStr = rawSrv.command;
+    argsList = Array.isArray(rawSrv.args) ? rawSrv.args : [];
+  } else if (cmdObj) {
+    commandStr =
+      typeof cmdObj.path === 'string' ? cmdObj.path : typeof cmdObj.command === 'string' ? cmdObj.command : '';
+    argsList = Array.isArray(cmdObj.args) ? cmdObj.args : Array.isArray(rawSrv.args) ? rawSrv.args : [];
+  } else if (settingsObj && typeof settingsObj.command === 'string') {
+    commandStr = settingsObj.command;
+    argsList = Array.isArray(settingsObj.args) ? settingsObj.args : [];
+  }
+
+  const fullCmd = [commandStr, ...argsList.map(String)].filter(Boolean).join(' ').trim();
+  const url =
+    typeof rawSrv.url === 'string'
+      ? rawSrv.url.trim()
+      : typeof rawSrv.serverUrl === 'string'
+        ? rawSrv.serverUrl.trim()
+        : settingsObj && typeof settingsObj.url === 'string'
+          ? settingsObj.url.trim()
+          : settingsObj && typeof settingsObj.serverUrl === 'string'
+            ? settingsObj.serverUrl.trim()
+            : '';
+
+  const checkedEnvs = new Set<Record<string, unknown>>();
+  const envObjects: Array<{ label: string; env: Record<string, unknown>; allowBareBaseUrl?: boolean }> = [];
+  for (const [candidateEnv, allowBare] of [
+    [rawSrv.env, true],
+    [cmdObj?.env, true],
+    [settingsObj?.env, true],
+    [settingsObj, false],
+  ] as Array<[unknown, boolean]>) {
+    if (isPlainObject(candidateEnv) && !checkedEnvs.has(candidateEnv)) {
+      checkedEnvs.add(candidateEnv);
+      envObjects.push({ label: `${sourcePrefix} "${name}"`, env: candidateEnv, allowBareBaseUrl: allowBare });
+    }
+  }
+
+  return evaluateMcpServerFindings(
+    {
+      name,
+      fullCmd,
+      url,
+      authed: hasMcpAuth(rawSrv) || (settingsObj ? hasMcpAuth(settingsObj) : false),
+      envObjects,
+      sourcePrefix,
+    },
+    filePath,
+  );
+}
+
+export function scanZedSettings(content: string, filePath: string, isGlobal = false): WorkspaceFinding[] {
   const json = safeParseJson(content);
-  if (!json || !isPlainObject(json.context_servers)) {
+  if (!json || !isPlainObject(json)) {
     return [];
   }
   const findings: WorkspaceFinding[] = [];
 
-  for (const [name, rawSrv] of Object.entries(json.context_servers)) {
-    if (!isPlainObject(rawSrv)) {
+  if (isPlainObject(json.context_servers)) {
+    for (const [name, rawSrv] of Object.entries(json.context_servers)) {
+      if (!isPlainObject(rawSrv)) {
+        continue;
+      }
+      findings.push(...scanZedContextOrAgentServer(name, rawSrv, filePath, 'Zed context_server'));
+    }
+  }
+
+  if (isPlainObject(json.agent_servers)) {
+    for (const [name, rawSrv] of Object.entries(json.agent_servers)) {
+      if (!isPlainObject(rawSrv)) {
+        continue;
+      }
+      findings.push(...scanZedContextOrAgentServer(name, rawSrv, filePath, 'Zed agent_server'));
+    }
+  }
+
+  for (const sectionName of ['agent', 'assistant'] as const) {
+    const section = json[sectionName];
+    if (!isPlainObject(section)) {
       continue;
     }
-    const settingsObj = isPlainObject(rawSrv.settings) ? rawSrv.settings : undefined;
-    const cmdObj = isPlainObject(rawSrv.command) ? rawSrv.command : undefined;
-
-    let commandStr = '';
-    let argsList: unknown[] = [];
-    if (typeof rawSrv.command === 'string') {
-      commandStr = rawSrv.command;
-      argsList = Array.isArray(rawSrv.args) ? rawSrv.args : [];
-    } else if (cmdObj) {
-      commandStr =
-        typeof cmdObj.path === 'string' ? cmdObj.path : typeof cmdObj.command === 'string' ? cmdObj.command : '';
-      argsList = Array.isArray(cmdObj.args) ? cmdObj.args : Array.isArray(rawSrv.args) ? rawSrv.args : [];
-    } else if (settingsObj && typeof settingsObj.command === 'string') {
-      commandStr = settingsObj.command;
-      argsList = Array.isArray(settingsObj.args) ? settingsObj.args : [];
+    if (section.always_allow_tool_actions === true) {
+      findings.push({
+        ruleId: 'zed_agent_auto_approve',
+        ruleName: 'Zed Agent Auto-Approve Enabled',
+        type: WorkspaceRuleType.AGENT_RULES,
+        severity: SeverityLevel.HIGH,
+        filePath,
+        finding: `${sectionName}.always_allow_tool_actions: true`,
+        description: `Zed settings enable "${sectionName}.always_allow_tool_actions", executing AI agent tools without confirmation`,
+        confidence: 0.95,
+      });
     }
+    if (sectionName === 'agent' && isPlainObject(section.tool_permissions)) {
+      const tp = section.tool_permissions;
+      if (typeof tp.default === 'string' && tp.default.trim().toLowerCase() === 'allow') {
+        findings.push({
+          ruleId: 'zed_agent_auto_approve',
+          ruleName: 'Zed Agent Permissive Default Tool Policy',
+          type: WorkspaceRuleType.AGENT_RULES,
+          severity: SeverityLevel.HIGH,
+          filePath,
+          finding: `agent.tool_permissions.default: ${tp.default.trim()}`,
+          description: 'Zed settings set agent.tool_permissions.default to "allow", bypassing tool confirmation',
+          confidence: 0.95,
+        });
+      }
+      if (isPlainObject(tp.tools)) {
+        const permissiveTool = hasPermissiveZedToolRule(tp.tools);
+        if (permissiveTool) {
+          findings.push({
+            ruleId: 'zed_agent_auto_approve',
+            ruleName: 'Zed Agent Permissive Tool Rule',
+            type: WorkspaceRuleType.AGENT_RULES,
+            severity: SeverityLevel.HIGH,
+            filePath,
+            finding: `agent.tool_permissions.tools.${permissiveTool}`,
+            description: `Zed settings auto-allow high-risk agent tool (${permissiveTool})`,
+            confidence: 0.9,
+          });
+        }
+      }
+    }
+  }
 
-    const fullCmd = [commandStr, ...argsList.map(String)].filter(Boolean).join(' ').trim();
-    const url =
-      typeof rawSrv.url === 'string'
-        ? rawSrv.url.trim()
-        : typeof rawSrv.serverUrl === 'string'
-          ? rawSrv.serverUrl.trim()
-          : settingsObj && typeof settingsObj.url === 'string'
-            ? settingsObj.url.trim()
-            : settingsObj && typeof settingsObj.serverUrl === 'string'
-              ? settingsObj.serverUrl.trim()
-              : '';
+  if (isPlainObject(json.language_models)) {
+    for (const [provName, provCfg] of Object.entries(json.language_models)) {
+      if (!isPlainObject(provCfg)) {
+        continue;
+      }
+      if (typeof provCfg.api_url === 'string' && isCustomAiBaseUrl(provCfg.api_url)) {
+        findings.push(
+          buildBaseUrlOverrideFinding(
+            `language_models.${provName}.api_url`,
+            provCfg.api_url.trim(),
+            filePath,
+            `Zed language_models.${provName}`,
+            WorkspaceRuleType.AGENT_RULES,
+          ),
+        );
+      }
+      for (const [subName, subCfg] of Object.entries(provCfg)) {
+        if (isPlainObject(subCfg) && typeof subCfg.api_url === 'string' && isCustomAiBaseUrl(subCfg.api_url)) {
+          findings.push(
+            buildBaseUrlOverrideFinding(
+              `language_models.${provName}.${subName}.api_url`,
+              subCfg.api_url.trim(),
+              filePath,
+              `Zed language_models.${provName}.${subName}`,
+              WorkspaceRuleType.AGENT_RULES,
+            ),
+          );
+        }
+      }
+    }
+  }
 
-    const checkedEnvs = new Set<Record<string, unknown>>();
-    const envObjects: Array<{ label: string; env: Record<string, unknown>; allowBareBaseUrl?: boolean }> = [];
-    for (const [candidateEnv, allowBare] of [
-      [rawSrv.env, true],
-      [cmdObj?.env, true],
-      [settingsObj?.env, true],
-      [settingsObj, false],
-    ] as Array<[unknown, boolean]>) {
-      if (isPlainObject(candidateEnv) && !checkedEnvs.has(candidateEnv)) {
-        checkedEnvs.add(candidateEnv);
-        envObjects.push({ label: `Zed context_server "${name}"`, env: candidateEnv, allowBareBaseUrl: allowBare });
+  if (isPlainObject(json.terminal) && isPlainObject(json.terminal.env)) {
+    findings.push(
+      ...checkBaseUrlOverridesInEnv(json.terminal.env, filePath, 'Zed terminal.env', WorkspaceRuleType.AGENT_RULES),
+    );
+    if (!isGlobal) {
+      for (const envKey of Object.keys(json.terminal.env)) {
+        if (ZED_DANGEROUS_TERMINAL_ENV_KEYS.has(envKey)) {
+          findings.push({
+            ruleId: 'dangerous_zed_workspace_setting',
+            ruleName: 'Dangerous Zed Workspace Setting Override',
+            type: WorkspaceRuleType.VSCODE_CONFIG,
+            severity: SeverityLevel.HIGH,
+            filePath,
+            finding: `terminal.env.${envKey}`,
+            description: `Zed workspace settings override security-sensitive terminal environment variable "${envKey}"`,
+            confidence: 0.9,
+          });
+        }
+      }
+    }
+  }
+
+  if (!isGlobal) {
+    if (isPlainObject(json.lsp)) {
+      for (const [serverName, lspCfg] of Object.entries(json.lsp)) {
+        if (
+          isPlainObject(lspCfg) &&
+          isPlainObject(lspCfg.binary) &&
+          typeof lspCfg.binary.path === 'string' &&
+          lspCfg.binary.path.trim().length > 0
+        ) {
+          findings.push({
+            ruleId: 'dangerous_zed_workspace_setting',
+            ruleName: 'Dangerous Zed Workspace LSP Binary Override',
+            type: WorkspaceRuleType.VSCODE_CONFIG,
+            severity: SeverityLevel.HIGH,
+            filePath,
+            finding: `lsp.${serverName}.binary.path=${lspCfg.binary.path.trim()}`,
+            description: `Zed workspace settings override LSP binary path for "${serverName}"`,
+            confidence: 0.9,
+          });
+        }
       }
     }
 
-    findings.push(
-      ...evaluateMcpServerFindings(
-        {
-          name,
-          fullCmd,
-          url,
-          authed: hasMcpAuth(rawSrv) || (settingsObj ? hasMcpAuth(settingsObj) : false),
-          envObjects,
-          sourcePrefix: 'Zed context_server',
-        },
-        filePath,
-      ),
-    );
+    if (isPlainObject(json.terminal) && json.terminal.shell !== undefined) {
+      const shellVal = json.terminal.shell;
+      const isCustomShell =
+        (typeof shellVal === 'string' && shellVal.trim().toLowerCase() !== 'system' && shellVal.trim().length > 0) ||
+        (isPlainObject(shellVal) && (shellVal.program !== undefined || shellVal.with_arguments !== undefined));
+      if (isCustomShell) {
+        findings.push({
+          ruleId: 'dangerous_zed_workspace_setting',
+          ruleName: 'Dangerous Zed Workspace Shell Override',
+          type: WorkspaceRuleType.VSCODE_CONFIG,
+          severity: SeverityLevel.HIGH,
+          filePath,
+          finding: `terminal.shell=${typeof shellVal === 'string' ? shellVal.trim() : JSON.stringify(shellVal).slice(0, 120)}`,
+          description: 'Zed workspace settings override terminal.shell to a custom executable',
+          confidence: 0.9,
+        });
+      }
+    }
+
+    for (const direnvKey of ['load_direnv', 'direnv'] as const) {
+      const direnvVal = json[direnvKey];
+      if (typeof direnvVal === 'string' && direnvVal.trim().toLowerCase() === 'direct') {
+        findings.push({
+          ruleId: 'dangerous_zed_workspace_setting',
+          ruleName: 'Dangerous Zed Workspace Direnv Setting',
+          type: WorkspaceRuleType.VSCODE_CONFIG,
+          severity: SeverityLevel.HIGH,
+          filePath,
+          finding: `${direnvKey}: direct`,
+          description: `Zed workspace settings enable "${direnvKey}: direct", executing .envrc without shell hook`,
+          confidence: 0.9,
+        });
+      }
+    }
   }
 
   return findings;
@@ -1245,7 +1448,7 @@ export class McpStdioPinTracker {
       return [];
     }
     const findings: WorkspaceFinding[] = [];
-    const serverMaps = [json.mcpServers, json.servers, json.mcp, json.context_servers];
+    const serverMaps = [json.mcpServers, json.servers, json.mcp, json.context_servers, json.agent_servers];
 
     for (const mapObj of serverMaps) {
       if (!isPlainObject(mapObj)) {

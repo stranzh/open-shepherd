@@ -17,6 +17,8 @@ const COPILOT_HOSTS_SUBPATTERN =
   '(?:\\.copilot|(?:\\.config|AppData[/\\\\]Local)[/\\\\]github-copilot)[/\\\\](?:hosts|apps)\\.json$';
 const CODEIUM_CONFIG_SUBPATTERN = '\\.codeium[/\\\\]config\\.json$';
 const CLAUDE_CREDENTIALS_SUBPATTERN = '(?:\\.claude[/\\\\]\\.credentials\\.json|\\.claude\\.json)$';
+const ZED_STATE_DB_SUBPATTERN =
+  '(?:\\.local[/\\\\]share[/\\\\]zed|Library[/\\\\]Application Support[/\\\\]Zed|AppData[/\\\\]Local[/\\\\]Zed)[/\\\\](?:threads[/\\\\]threads-db[^/\\\\]*\\.mdb(?:[/\\\\](?:data|lock)\\.mdb)?|db[/\\\\]0-[^/\\\\]+[/\\\\]db\\.sqlite(?:-(?:wal|shm))?)$';
 
 const PATH_PREFIX = '(?:^|[/\\\\])';
 
@@ -29,6 +31,7 @@ const AI_IDE_TOKEN_STORE_PATTERN = new RegExp(
     GEMINI_MASTER_KEY_SUBPATTERN,
     COPILOT_HOSTS_SUBPATTERN,
     CODEIUM_CONFIG_SUBPATTERN,
+    ZED_STATE_DB_SUBPATTERN,
   ].join('|')})`,
   'i',
 );
@@ -102,6 +105,7 @@ const IDE_TOKEN_STORE_CLASSIFIERS: ReadonlyArray<readonly [RegExp, string]> = (
     [COPILOT_HOSTS_SUBPATTERN, 'copilot-hosts'],
     [CODEIUM_CONFIG_SUBPATTERN, 'codeium-config'],
     [CLAUDE_CREDENTIALS_SUBPATTERN, 'claude-credentials'],
+    [ZED_STATE_DB_SUBPATTERN, 'zed-state-db'],
   ] as const
 ).map(([subpattern, storeId]) => [new RegExp(`(?:^|/)${subpattern.replace(/\[\/\\\\\]/g, '/')}`, 'i'), storeId]);
 

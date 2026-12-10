@@ -151,6 +151,30 @@
         "icon": "$(debug-disconnect)"
       },
       {
+        "command": "ide-shepherd.settings.cycleGlobalScanScope",
+        "title": "Cycle Global Scan Scope",
+        "category": "IDE Shepherd",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "ide-shepherd.settings.toggleTranscriptScan",
+        "title": "Toggle Agent Transcript Scanning",
+        "category": "IDE Shepherd",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "ide-shepherd.settings.toggleShadowAiDetection",
+        "title": "Toggle Shadow AI Detection",
+        "category": "IDE Shepherd",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "ide-shepherd.settings.cyclePolicyMode",
+        "title": "Cycle Policy Mode",
+        "category": "IDE Shepherd",
+        "icon": "$(law)"
+      },
+      {
         "command": "ide-shepherd.clearTaskTimeline",
         "title": "Clear Task Timeline",
         "category": "IDE Shepherd",
@@ -298,6 +322,29 @@
           "default": true,
           "description": "Show IDE Shepherd status in status bar"
         },
+        "ide-shepherd.globalScanScope": {
+          "type": "string",
+          "enum": [
+            "current-ide",
+            "all-ides",
+            "off"
+          ],
+          "default": "current-ide",
+          "scope": "application",
+          "description": "Control which global AI/IDE configurations are scanned by this IDE instance"
+        },
+        "ide-shepherd.scanAgentTranscripts": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Scan local AI agent conversation transcripts (e.g. Antigravity transcript.jsonl) for unhooked dangerous commands"
+        },
+        "ide-shepherd.detectShadowAi": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Flag unapproved Shadow AI IDE/agent directories during workspace and global scans"
+        },
         "ide-shepherd.datadog.isEnabled": {
           "type": "boolean",
           "default": false,
@@ -340,6 +387,7 @@
     "format:check": "prettier --check \"src/**/*.ts\" \"*.json\"",
     "typecheck": "tsc --noEmit",
     "test": "vscode-test",
+    "test:hooks": "node --test agent-hooks/shepherd-hook.test.mjs zed-plugin/zed-mcp-guard.test.mjs",
     "prepare": "husky"
   },
   "devDependencies": {

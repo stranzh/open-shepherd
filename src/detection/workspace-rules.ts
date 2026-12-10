@@ -79,24 +79,26 @@ function extractTaskCommandText(task: Record<string, any>): string {
   return parts.join(' ');
 }
 
-export function scanVscodeSettings(content: string, filePath: string): WorkspaceFinding[] {
+export function scanVscodeSettings(content: string, filePath: string, isGlobal = false): WorkspaceFinding[] {
   const json = safeParseJson(content);
   if (!json) {
     return [];
   }
   const findings: WorkspaceFinding[] = [];
-  for (const key of Object.keys(json)) {
-    if (DANGEROUS_VSCODE_SETTING_KEYS.includes(key)) {
-      findings.push({
-        ruleId: 'dangerous_vscode_setting',
-        ruleName: 'Dangerous Workspace Setting Override',
-        type: WorkspaceRuleType.VSCODE_CONFIG,
-        severity: SeverityLevel.HIGH,
-        filePath,
-        finding: key,
-        description: `Workspace settings override security-sensitive setting "${key}"`,
-        confidence: 0.9,
-      });
+  if (!isGlobal) {
+    for (const key of Object.keys(json)) {
+      if (DANGEROUS_VSCODE_SETTING_KEYS.includes(key)) {
+        findings.push({
+          ruleId: 'dangerous_vscode_setting',
+          ruleName: 'Dangerous Workspace Setting Override',
+          type: WorkspaceRuleType.VSCODE_CONFIG,
+          severity: SeverityLevel.HIGH,
+          filePath,
+          finding: key,
+          description: `Workspace settings override security-sensitive setting "${key}"`,
+          confidence: 0.9,
+        });
+      }
     }
   }
   findings.push(...scanAiWorkspaceSettings(json, filePath));

@@ -22,6 +22,7 @@ import {
   scanEmacsDirLocals,
   scanLazyLockJson,
   scanVimConfig,
+  scanZedDebugJson,
   scanZedTasksJson,
 } from '../detection/editor-config-rules';
 import { IDE_AND_AGENT_REGISTRY, detectShadowAiInPaths } from '../detection/ide-registry';
@@ -51,6 +52,15 @@ const MAX_CONFIG_BYTES = 512 * 1024;
 export interface ScanDirectoryOptions {
   excludeGitInternal?: boolean;
   skipRuleIds?: string[];
+  includeShadowAi?: boolean;
+}
+
+export interface ScanGlobalOptions {
+  targetIdes?: string[];
+  includeTranscripts?: boolean;
+  includeShadowAi?: boolean;
+  includeTunnels?: boolean;
+  includeDownloads?: boolean;
 }
 
 export interface ConfigScannerEntry {
@@ -110,8 +120,11 @@ export const CONFIG_SCANNERS: ConfigScannerEntry[] = [
   // VS Code & IDE configs
   {
     relPath: '.vscode/settings.json',
-    match: (p) => endsWithPath(p, '.vscode/settings.json'),
-    scan: scanVscodeSettings,
+    match: (p) =>
+      endsWithPath(p, '.vscode/settings.json') ||
+      endsWithPath(p, 'code/user/settings.json') ||
+      endsWithPath(p, 'vscodium/user/settings.json'),
+    scan: (content, filePath, isGlobal) => scanVscodeSettings(content, filePath, Boolean(isGlobal)),
   },
   { relPath: '.vscode/tasks.json', match: (p) => endsWithPath(p, '.vscode/tasks.json'), scan: scanVscodeTasksJson },
   { relPath: '.vscode/launch.json', match: (p) => endsWithPath(p, '.vscode/launch.json'), scan: scanVscodeLaunchJson },
@@ -150,6 +163,7 @@ export const CONFIG_SCANNERS: ConfigScannerEntry[] = [
   { relPath: 'pip.conf', match: (p) => endsWithPath(p, 'pip.conf'), scan: scanPackageManagerConfig },
 
   // MCP & AI IDE/CLI configurations
+  { relPath: '.vs/mcp.json', match: (p) => endsWithPath(p, '.vs/mcp.json'), scan: scanMcpConfig, pinMcpMode: 'json' },
   {
     relPath: '.vscode/mcp.json',
     match: (p) => endsWithPath(p, '.vscode/mcp.json'),
@@ -217,7 +231,7 @@ export const CONFIG_SCANNERS: ConfigScannerEntry[] = [
   {
     relPath: '.zed/settings.json',
     match: (p) => endsWithPath(p, '.zed/settings.json') || endsWithPath(p, 'zed/settings.json'),
-    scan: scanZedSettings,
+    scan: (content, filePath, isGlobal) => scanZedSettings(content, filePath, Boolean(isGlobal)),
     pinMcpMode: 'json',
   },
   {
@@ -254,6 +268,8 @@ export const CONFIG_SCANNERS: ConfigScannerEntry[] = [
       endsWithPath(p, 'skill.md'),
     scan: scanAgentRulesFile,
   },
+  { relPath: '.rules', match: (p) => endsWithPath(p, '.rules'), scan: scanAgentRulesFile },
+  { match: (p) => hasPathSegment(p, '.config/zed/prompts') && p.endsWith('.md'), scan: scanAgentRulesFile },
   {
     relPath: '.github/copilot-instructions.md',
     match: (p) => endsWithPath(p, 'copilot-instructions.md'),
@@ -279,7 +295,16 @@ export const CONFIG_SCANNERS: ConfigScannerEntry[] = [
   },
   { relPath: 'lazy-lock.json', match: (p) => endsWithPath(p, 'lazy-lock.json'), scan: scanLazyLockJson },
   { relPath: '.dir-locals.el', match: (p) => endsWithPath(p, '.dir-locals.el'), scan: scanEmacsDirLocals },
-  { relPath: '.zed/tasks.json', match: (p) => endsWithPath(p, '.zed/tasks.json'), scan: scanZedTasksJson },
+  {
+    relPath: '.zed/tasks.json',
+    match: (p) => endsWithPath(p, '.zed/tasks.json') || endsWithPath(p, 'zed/tasks.json'),
+    scan: scanZedTasksJson,
+  },
+  {
+    relPath: '.zed/debug.json',
+    match: (p) => endsWithPath(p, '.zed/debug.json') || endsWithPath(p, 'zed/debug.json'),
+    scan: scanZedDebugJson,
+  },
   {
     relPath: 'Directory.Build.props',
     match: (p) =>
@@ -299,38 +324,81 @@ export const CONFIG_SCANNERS: ConfigScannerEntry[] = [
   { match: (p) => hasPathSegment(p, '.husky') && !hasPathSegment(p, '.husky/_'), scan: scanHuskyHook },
 ];
 
-const GLOBAL_MCP_CONFIG_PATHS: string[][] = [
-  ['.cursor', 'mcp.json'],
-  ['.claude.json'],
-  ['.claude', 'settings.json'],
-  ['.claude', 'settings.local.json'],
-  ['.config', 'Claude', 'claude_desktop_config.json'],
-  ['.codeium', 'windsurf', 'mcp_config.json'],
-  ['.config', 'devin', 'mcp.json'],
-  ['.kiro', 'settings', 'mcp.json'],
-  ['.codex', 'config.toml'],
-  ['.config', 'opencode', 'opencode.json'],
-  ['.copilot', 'mcp-config.json'],
-  ['.config', 'zed', 'settings.json'],
-  ['.gemini', 'config', 'mcp_config.json'],
-  ['.gemini', 'config', 'hooks.json'],
-  ['.gemini', 'GEMINI.md'],
-  ['.gemini', 'antigravity-cli', 'settings.json'],
-  ['.vimrc'],
-  ['.config', 'nvim', 'init.vim'],
-  ['.config', 'nvim', 'init.lua'],
+export interface ScopedGlobalPath {
+  ownerIdes: string[];
+  segments: string[];
+}
+
+const GLOBAL_MCP_CONFIG_PATHS: ScopedGlobalPath[] = [
+  { ownerIdes: ['vscode'], segments: ['.config', 'Code', 'User', 'settings.json'] },
+  { ownerIdes: ['vscode'], segments: ['.config', 'Code', 'User', 'mcp.json'] },
+  { ownerIdes: ['vscode'], segments: ['AppData', 'Roaming', 'Code', 'User', 'settings.json'] },
+  { ownerIdes: ['vscode'], segments: ['AppData', 'Roaming', 'Code', 'User', 'mcp.json'] },
+  { ownerIdes: ['vscode'], segments: ['Library', 'Application Support', 'Code', 'User', 'settings.json'] },
+  { ownerIdes: ['vscode'], segments: ['Library', 'Application Support', 'Code', 'User', 'mcp.json'] },
+  { ownerIdes: ['vscodium'], segments: ['.config', 'VSCodium', 'User', 'settings.json'] },
+  { ownerIdes: ['vscodium'], segments: ['.config', 'VSCodium', 'User', 'mcp.json'] },
+  { ownerIdes: ['vscodium'], segments: ['AppData', 'Roaming', 'VSCodium', 'User', 'settings.json'] },
+  { ownerIdes: ['vscodium'], segments: ['AppData', 'Roaming', 'VSCodium', 'User', 'mcp.json'] },
+  { ownerIdes: ['vscodium'], segments: ['Library', 'Application Support', 'VSCodium', 'User', 'settings.json'] },
+  { ownerIdes: ['vscodium'], segments: ['Library', 'Application Support', 'VSCodium', 'User', 'mcp.json'] },
+  { ownerIdes: ['cursor'], segments: ['.cursor', 'mcp.json'] },
+  { ownerIdes: ['claude-code'], segments: ['.claude.json'] },
+  { ownerIdes: ['claude-code'], segments: ['.claude', 'settings.json'] },
+  { ownerIdes: ['claude-code'], segments: ['.claude', 'settings.local.json'] },
+  { ownerIdes: ['claude-code'], segments: ['.config', 'Claude', 'claude_desktop_config.json'] },
+  { ownerIdes: ['windsurf'], segments: ['.codeium', 'windsurf', 'mcp_config.json'] },
+  { ownerIdes: ['devin'], segments: ['.config', 'devin', 'mcp.json'] },
+  { ownerIdes: ['kiro'], segments: ['.kiro', 'settings', 'mcp.json'] },
+  { ownerIdes: ['codex'], segments: ['.codex', 'config.toml'] },
+  { ownerIdes: ['opencode'], segments: ['.config', 'opencode', 'opencode.json'] },
+  { ownerIdes: ['copilot-cli'], segments: ['.copilot', 'mcp-config.json'] },
+  { ownerIdes: ['zed'], segments: ['.config', 'zed', 'settings.json'] },
+  { ownerIdes: ['zed'], segments: ['.config', 'zed', 'tasks.json'] },
+  { ownerIdes: ['zed'], segments: ['.config', 'zed', 'debug.json'] },
+  { ownerIdes: ['zed'], segments: ['.config', 'zed', 'AGENTS.md'] },
+  { ownerIdes: ['zed'], segments: ['AppData', 'Roaming', 'Zed', 'settings.json'] },
+  { ownerIdes: ['zed'], segments: ['AppData', 'Roaming', 'Zed', 'tasks.json'] },
+  { ownerIdes: ['antigravity'], segments: ['.gemini', 'config', 'mcp_config.json'] },
+  { ownerIdes: ['antigravity'], segments: ['.gemini', 'config', 'hooks.json'] },
+  { ownerIdes: ['antigravity', 'gemini-cli'], segments: ['.gemini', 'GEMINI.md'] },
+  { ownerIdes: ['antigravity'], segments: ['.gemini', 'antigravity-cli', 'settings.json'] },
+  { ownerIdes: ['vim', 'neovim'], segments: ['.vimrc'] },
+  { ownerIdes: ['neovim', 'vim'], segments: ['.config', 'nvim', 'init.vim'] },
+  { ownerIdes: ['neovim', 'vim'], segments: ['.config', 'nvim', 'init.lua'] },
+  { ownerIdes: ['visual-studio'], segments: ['.vs', 'mcp.json'] },
 ];
 
-const GLOBAL_SKILLS_DIRS: string[][] = [
-  ['.gemini', 'config', 'skills'],
-  ['.gemini', 'skills'],
-  ['.gemini', 'antigravity-cli', 'skills'],
+const GLOBAL_SKILLS_DIRS: ScopedGlobalPath[] = [
+  { ownerIdes: ['antigravity'], segments: ['.gemini', 'config', 'skills'] },
+  { ownerIdes: ['antigravity', 'gemini-cli'], segments: ['.gemini', 'skills'] },
+  { ownerIdes: ['antigravity'], segments: ['.gemini', 'antigravity-cli', 'skills'] },
 ];
 
-const GLOBAL_PLUGINS_DIRS: string[][] = [
-  ['.gemini', 'config', 'plugins'],
-  ['.gemini', 'antigravity-cli', 'plugins'],
+const GLOBAL_PLUGINS_DIRS: ScopedGlobalPath[] = [
+  { ownerIdes: ['antigravity'], segments: ['.gemini', 'config', 'plugins'] },
+  { ownerIdes: ['antigravity'], segments: ['.gemini', 'antigravity-cli', 'plugins'] },
 ];
+
+function normalizeTargetIdes(targetIdes?: string[]): Set<string> | null {
+  if (!targetIdes || targetIdes.length === 0) {
+    return null;
+  }
+  const set = new Set<string>();
+  for (const raw of targetIdes) {
+    const norm = raw.trim().toLowerCase();
+    if (!norm) {
+      continue;
+    }
+    set.add(norm);
+    if (norm === 'vim') {
+      set.add('neovim');
+    } else if (norm === 'neovim') {
+      set.add('vim');
+    }
+  }
+  return set.size > 0 ? set : null;
+}
 
 export class HeadlessWorkspaceScanner {
   private readonly mcpPinTracker = new McpStdioPinTracker();
@@ -400,11 +468,13 @@ export class HeadlessWorkspaceScanner {
       findings.push(...this.scanSingleFile(path.join(rootDir, entry.relPath), rootDir));
     }
 
-    const existingWorkspacePaths = collectExistingRegistryPaths(
-      rootDir,
-      IDE_AND_AGENT_REGISTRY.flatMap((ideEntry) => ideEntry.workspacePaths),
-    );
-    findings.push(...detectShadowAiInPaths(existingWorkspacePaths, undefined, rootDir));
+    if (options?.includeShadowAi !== false) {
+      const existingWorkspacePaths = collectExistingRegistryPaths(
+        rootDir,
+        IDE_AND_AGENT_REGISTRY.flatMap((ideEntry) => ideEntry.workspacePaths),
+      );
+      findings.push(...detectShadowAiInPaths(existingWorkspacePaths, undefined, rootDir));
+    }
 
     // Scan .cursor/rules/*, .agents/rules/*, .agents/agents/*
     for (const relDir of [
@@ -508,8 +578,13 @@ export class HeadlessWorkspaceScanner {
         } else if (entry.isFile()) {
           const lower = entry.name.toLowerCase();
           const inHusky = path.basename(dir) === '.husky';
+          const inZed = path.basename(dir) === '.zed';
+          const inVs = path.basename(dir).toLowerCase() === '.vs';
           if (
             inHusky ||
+            (inVs && lower === 'mcp.json') ||
+            (inZed && (lower === 'settings.json' || lower === 'tasks.json' || lower === 'debug.json')) ||
+            lower === '.rules' ||
             lower.endsWith('.ipynb') ||
             lower.endsWith('.csproj') ||
             lower.endsWith('.vcxproj') ||
@@ -543,11 +618,25 @@ export class HeadlessWorkspaceScanner {
     return findings;
   }
 
-  scanGlobalConfigs(homeDir = os.homedir()): WorkspaceFinding[] {
+  scanGlobalConfigs(homeDir = os.homedir(), options?: ScanGlobalOptions): WorkspaceFinding[] {
     const allFindings: WorkspaceFinding[] = [];
+    const targetSet = normalizeTargetIdes(options?.targetIdes);
+    const matchesTarget = (ownerIdes: string[]): boolean => !targetSet || ownerIdes.some((id) => targetSet.has(id));
 
-    for (const segments of GLOBAL_MCP_CONFIG_PATHS) {
-      const globalMcp = path.join(homeDir, ...segments);
+    const includeTranscripts = options?.includeTranscripts ?? (targetSet ? targetSet.has('antigravity') : true);
+    const includeShadowAi = options?.includeShadowAi ?? !targetSet;
+    const includeTunnels =
+      options?.includeTunnels ??
+      (targetSet
+        ? targetSet.has('vscode') || targetSet.has('vscodium') || targetSet.has('cursor') || targetSet.has('windsurf')
+        : true);
+    const includeDownloads = options?.includeDownloads ?? !targetSet;
+
+    for (const entry of GLOBAL_MCP_CONFIG_PATHS) {
+      if (!matchesTarget(entry.ownerIdes)) {
+        continue;
+      }
+      const globalMcp = path.join(homeDir, ...entry.segments);
       const mcpFindings = this.scanGlobalFile(globalMcp);
       if (mcpFindings.length > 0) {
         allFindings.push(...mcpFindings);
@@ -555,18 +644,23 @@ export class HeadlessWorkspaceScanner {
       }
     }
 
-    const existingHomePaths = collectExistingRegistryPaths(
-      homeDir,
-      IDE_AND_AGENT_REGISTRY.flatMap((ideEntry) => ideEntry.homePaths),
-    );
-    const shadowFindings = detectShadowAiInPaths(existingHomePaths, undefined, homeDir);
-    if (shadowFindings.length > 0) {
-      allFindings.push(...shadowFindings);
-      this.emitReport(shadowFindings, 'User Global MCP', homeDir);
+    if (includeShadowAi) {
+      const existingHomePaths = collectExistingRegistryPaths(
+        homeDir,
+        IDE_AND_AGENT_REGISTRY.flatMap((ideEntry) => ideEntry.homePaths),
+      );
+      const shadowFindings = detectShadowAiInPaths(existingHomePaths, undefined, homeDir);
+      if (shadowFindings.length > 0) {
+        allFindings.push(...shadowFindings);
+        this.emitReport(shadowFindings, 'User Global MCP', homeDir);
+      }
     }
 
-    for (const segments of GLOBAL_SKILLS_DIRS) {
-      const globalSkillsDir = path.join(homeDir, ...segments);
+    for (const entry of GLOBAL_SKILLS_DIRS) {
+      if (!matchesTarget(entry.ownerIdes)) {
+        continue;
+      }
+      const globalSkillsDir = path.join(homeDir, ...entry.segments);
       try {
         if (fs.existsSync(globalSkillsDir)) {
           for (const skillEntry of fs.readdirSync(globalSkillsDir)) {
@@ -586,8 +680,11 @@ export class HeadlessWorkspaceScanner {
       }
     }
 
-    for (const segments of GLOBAL_PLUGINS_DIRS) {
-      const globalPluginsDir = path.join(homeDir, ...segments);
+    for (const entry of GLOBAL_PLUGINS_DIRS) {
+      if (!matchesTarget(entry.ownerIdes)) {
+        continue;
+      }
+      const globalPluginsDir = path.join(homeDir, ...entry.segments);
       try {
         if (fs.existsSync(globalPluginsDir)) {
           for (const pluginEntry of fs.readdirSync(globalPluginsDir)) {
@@ -606,28 +703,119 @@ export class HeadlessWorkspaceScanner {
       }
     }
 
-    const transcriptFindings = this.scanAntigravityTranscripts(homeDir);
-    if (transcriptFindings.length > 0) {
-      allFindings.push(...transcriptFindings);
-      this.emitReport(transcriptFindings, 'User Global MCP', path.join(homeDir, '.gemini'));
+    if (includeTranscripts) {
+      const transcriptFindings = this.scanAntigravityTranscripts(homeDir);
+      if (transcriptFindings.length > 0) {
+        allFindings.push(...transcriptFindings);
+        this.emitReport(transcriptFindings, 'User Global MCP', path.join(homeDir, '.gemini'));
+      }
     }
 
-    const tunnelFindings = scanTunnelPersistence(homeDir);
-    if (tunnelFindings.length > 0) {
-      allFindings.push(...tunnelFindings);
-      this.emitReport(tunnelFindings, 'User Global MCP', homeDir);
+    if (includeTunnels) {
+      const tunnelFindings = scanTunnelPersistence(homeDir);
+      if (tunnelFindings.length > 0) {
+        allFindings.push(...tunnelFindings);
+        this.emitReport(tunnelFindings, 'User Global MCP', homeDir);
+      }
     }
 
-    const downloadsFindings = scanDownloadsInstructionFiles(homeDir);
-    if (downloadsFindings.length > 0) {
-      allFindings.push(...downloadsFindings);
-      this.emitReport(downloadsFindings, 'User Global MCP', path.join(homeDir, 'Downloads'));
+    if (includeDownloads) {
+      const downloadsFindings = scanDownloadsInstructionFiles(homeDir);
+      if (downloadsFindings.length > 0) {
+        allFindings.push(...downloadsFindings);
+        this.emitReport(downloadsFindings, 'User Global MCP', path.join(homeDir, 'Downloads'));
+      }
     }
 
-    const zedVersionFindings = checkInstalledZedVersion(homeDir);
-    if (zedVersionFindings.length > 0) {
-      allFindings.push(...zedVersionFindings);
-      this.emitReport(zedVersionFindings, 'User Global MCP', homeDir);
+    if (!targetSet || targetSet.has('zed')) {
+      const zedPromptsDir = path.join(homeDir, '.config', 'zed', 'prompts');
+      try {
+        if (fs.existsSync(zedPromptsDir)) {
+          for (const promptEntry of fs.readdirSync(zedPromptsDir)) {
+            if (!promptEntry.toLowerCase().endsWith('.md')) {
+              continue;
+            }
+            const promptPath = path.join(zedPromptsDir, promptEntry);
+            const content = readTextSafe(promptPath);
+            if (content !== null) {
+              const promptFindings = scanAgentRulesFile(content, promptPath);
+              if (promptFindings.length > 0) {
+                allFindings.push(...promptFindings);
+                this.emitReport(promptFindings, 'User Global MCP', zedPromptsDir);
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore unreadable Zed prompts directory
+      }
+
+      const zedVersionFindings = checkInstalledZedVersion(homeDir);
+      if (zedVersionFindings.length > 0) {
+        allFindings.push(...zedVersionFindings);
+        this.emitReport(zedVersionFindings, 'User Global MCP', homeDir);
+      }
+    }
+
+    if (!targetSet || targetSet.has('visual-studio')) {
+      const vsRoots = [
+        path.join(homeDir, 'AppData', 'Local', 'Microsoft', 'VisualStudio'),
+        path.join(homeDir, 'AppData', 'Roaming', 'VisualStudio'),
+      ];
+      let vsMatched = 0;
+      const walkVsDir = (dir: string, depth: number): void => {
+        if (depth > 3 || vsMatched >= 30 || !fs.existsSync(dir)) {
+          return;
+        }
+        let entries: fs.Dirent[];
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          if (vsMatched >= 30) {
+            break;
+          }
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            const lowerDir = entry.name.toLowerCase();
+            if (lowerDir === 'extensions' || lowerDir === 'node_modules') {
+              continue;
+            }
+            walkVsDir(full, depth + 1);
+          } else if (entry.isFile()) {
+            const lower = entry.name.toLowerCase();
+            if (lower === 'mcp.json' || lower === 'mcp-config.json') {
+              vsMatched++;
+              const content = readTextSafe(full);
+              if (content !== null) {
+                const f = [
+                  ...scanMcpConfig(content, full),
+                  ...this.mcpPinTracker.checkMcpConfig(content, full, path.dirname(full)),
+                ];
+                if (f.length > 0) {
+                  allFindings.push(...f);
+                  this.emitReport(f, 'User Global MCP', path.dirname(full));
+                }
+              }
+            } else if (lower === 'settings.json') {
+              vsMatched++;
+              const content = readTextSafe(full);
+              if (content !== null) {
+                const f = scanVscodeSettings(content, full, true);
+                if (f.length > 0) {
+                  allFindings.push(...f);
+                  this.emitReport(f, 'User Global MCP', path.dirname(full));
+                }
+              }
+            }
+          }
+        }
+      };
+      for (const vsRoot of vsRoots) {
+        walkVsDir(vsRoot, 0);
+      }
     }
 
     return allFindings;

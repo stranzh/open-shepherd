@@ -2,10 +2,14 @@
  * Metadata Analyzer - Applies heuristic rules to analyze extension package.json files
  */
 
-import { Logger } from '../lib/logger';
 import { HeuristicResult, SuspiciousPattern, BatchAnalysisResult, RiskScoring, RiskLevel } from '../lib/heuristics';
 import { getAllRules, getRuleById } from '../detection/heuristic-rules';
-import { Extension, ExtensionPackageJSON } from '../lib/extensions';
+import {
+  createDefaultReporter,
+  ExtensionDescriptor,
+  ExtensionPackageJSON,
+  TelemetryReporter,
+} from '../lib/runtime-host';
 import { SourceAnalyzer } from './source-analyzer';
 
 export class MetadataAnalyzer {
@@ -13,7 +17,11 @@ export class MetadataAnalyzer {
    * Analyze an extension's package.json for suspicious metadata patterns.
    * Source-code scanning is not included here — use analyzeExtensionCombined for that.
    */
-  static analyzeExtension(extensionId: string, packageJSON: ExtensionPackageJSON): HeuristicResult {
+  static analyzeExtension(
+    extensionId: string,
+    packageJSON: ExtensionPackageJSON,
+    reporter: TelemetryReporter = createDefaultReporter(),
+  ): HeuristicResult {
     const detectedPatterns: SuspiciousPattern[] = [];
 
     const rules = getAllRules();
@@ -26,10 +34,10 @@ export class MetadataAnalyzer {
             description: rule.description,
             category: rule.category,
           });
-          Logger.debug(`MetadataAnalyzer: Detected pattern ${rule.id} in ${extensionId}`);
+          reporter.debug(`MetadataAnalyzer: Detected pattern ${rule.id} in ${extensionId}`);
         }
       } catch (error) {
-        Logger.warn(`MetadataAnalyzer: Error applying rule ${rule.id} to ${extensionId}: ${error}`);
+        reporter.warn(`MetadataAnalyzer: Error applying rule ${rule.id} to ${extensionId}: ${error}`);
       }
     }
 
@@ -43,9 +51,12 @@ export class MetadataAnalyzer {
    * Run both metadata and source-code analysis for a single extension,
    * merging all findings into one HeuristicResult.
    */
-  static async analyzeExtensionCombined(extension: Extension): Promise<HeuristicResult> {
-    const metadataResult = this.analyzeExtension(extension.id, extension.packageJSON ?? {});
-    const sourcePatterns = await SourceAnalyzer.analyzeExtension(extension.id, extension.extensionPath);
+  static async analyzeExtensionCombined(
+    extension: ExtensionDescriptor,
+    reporter: TelemetryReporter = createDefaultReporter(),
+  ): Promise<HeuristicResult> {
+    const metadataResult = this.analyzeExtension(extension.id, extension.packageJSON ?? {}, reporter);
+    const sourcePatterns = await SourceAnalyzer.analyzeExtension(extension.id, extension.extensionPath, reporter);
 
     const allPatterns = [...metadataResult.suspiciousPatterns, ...sourcePatterns];
     const riskScore = RiskScoring.calculateScore(allPatterns);
@@ -57,10 +68,13 @@ export class MetadataAnalyzer {
   /**
    * Analyze multiple extensions (metadata + source) and return a summary.
    */
-  static async analyzeBatch(extensions: Extension[]): Promise<BatchAnalysisResult> {
-    Logger.info(`MetadataAnalyzer: Starting batch analysis of ${extensions.length} extensions`);
+  static async analyzeBatch(
+    extensions: ExtensionDescriptor[],
+    reporter: TelemetryReporter = createDefaultReporter(),
+  ): Promise<BatchAnalysisResult> {
+    reporter.info(`MetadataAnalyzer: Starting batch analysis of ${extensions.length} extensions`);
 
-    const results = await Promise.all(extensions.map((ext) => this.analyzeExtensionCombined(ext)));
+    const results = await Promise.all(extensions.map((ext) => this.analyzeExtensionCombined(ext, reporter)));
 
     const summary = {
       total: results.length,
@@ -69,7 +83,7 @@ export class MetadataAnalyzer {
       high: results.filter((r) => r.overallRisk === RiskLevel.High).length,
     };
 
-    Logger.info(
+    reporter.info(
       `MetadataAnalyzer: Batch analysis complete - ${summary.high} high, ${summary.medium} medium, ${summary.low} low risk extensions`,
     );
 
@@ -83,6 +97,7 @@ export class MetadataAnalyzer {
     extensionId: string,
     packageJSON: ExtensionPackageJSON,
     ruleId: string,
+    reporter: TelemetryReporter = createDefaultReporter(),
   ): { matches: boolean; details?: string } {
     const rule = getRuleById(ruleId);
     if (!rule) {
@@ -95,7 +110,7 @@ export class MetadataAnalyzer {
 
       return { matches, details };
     } catch (error) {
-      Logger.warn(`MetadataAnalyzer: Error applying rule ${ruleId} to ${extensionId}: ${error}`);
+      reporter.warn(`MetadataAnalyzer: Error applying rule ${ruleId} to ${extensionId}: ${error}`);
       return { matches: false };
     }
   }

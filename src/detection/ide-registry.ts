@@ -98,8 +98,15 @@ export const IDE_AND_AGENT_REGISTRY: IdeAgentEntry[] = [
   {
     id: 'zed',
     name: 'Zed',
-    workspacePaths: ['.zed', '.zed/settings.json', '.zed/tasks.json'],
-    homePaths: ['~/.config/zed', '~/.config/zed/settings.json'],
+    workspacePaths: ['.zed', '.zed/settings.json', '.zed/tasks.json', '.zed/debug.json', '.rules'],
+    homePaths: [
+      '~/.config/zed',
+      '~/.config/zed/settings.json',
+      '~/.local/share/zed',
+      '~/Library/Application Support/Zed',
+      '~/AppData/Roaming/Zed',
+      '~/AppData/Local/Zed',
+    ],
   },
   {
     id: 'devin',
@@ -121,6 +128,12 @@ export const IDE_AND_AGENT_REGISTRY: IdeAgentEntry[] = [
     notes: 'ByteDance AI IDE with non-disableable telemetry risk',
   },
   { id: 'qoder', name: 'Qoder', workspacePaths: ['.qoder'], homePaths: ['~/.qoder'] },
+  {
+    id: 'visual-studio',
+    name: 'Visual Studio',
+    workspacePaths: ['.vs/mcp.json'],
+    homePaths: ['~/AppData/Local/Microsoft/VisualStudio', '~/AppData/Roaming/VisualStudio'],
+  },
 ];
 
 export const DEFAULT_APPROVED_FORKS: string[] = [
@@ -134,6 +147,7 @@ export const DEFAULT_APPROVED_FORKS: string[] = [
   'codex',
   'opencode',
   'copilot-cli',
+  'visual-studio',
 ];
 
 export function getApprovedForks(override?: string[]): string[] {
