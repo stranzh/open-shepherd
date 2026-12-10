@@ -4,6 +4,7 @@
 
 import * as vscode from 'vscode';
 import { Logger } from '../../logger';
+import { detectHostIdeApp } from '../../runtime-host';
 import {
   configureAgentLogging,
   removeAgentLogging,
@@ -43,15 +44,125 @@ export class SettingsViewProvider implements vscode.TreeDataProvider<SidebarTree
 
   async getChildren(element?: SidebarTreeItem): Promise<SidebarTreeItem[]> {
     if (!element) {
-      return [this.createCategoryItem('Datadog Telemetry', 'datadog', vscode.TreeItemCollapsibleState.Expanded)];
+      return [
+        this.createCategoryItem('General & Scope Settings', 'general', vscode.TreeItemCollapsibleState.Expanded),
+        this.createCategoryItem('Datadog Telemetry', 'datadog', vscode.TreeItemCollapsibleState.Expanded),
+      ];
+    }
+
+    if (element.id === 'general') {
+      return this.getGeneralSettings();
     }
 
     if (element.id === 'datadog') {
       return this.getDatadogSettings();
     }
-    // TODO: Add general settings
 
     return [];
+  }
+
+  private resolveTranscriptSetting(cfg: vscode.WorkspaceConfiguration, hostIde: string): boolean {
+    const inspected = cfg.inspect<boolean>('scanAgentTranscripts');
+    const explicit = inspected?.workspaceValue ?? inspected?.globalValue;
+    return explicit !== undefined
+      ? Boolean(explicit)
+      : cfg.get<boolean>('scanAgentTranscripts', hostIde === 'antigravity');
+  }
+
+  private getGeneralSettings(): SidebarTreeItem[] {
+    const cfg = vscode.workspace.getConfiguration('ide-shepherd');
+    const hostIde = detectHostIdeApp(vscode.env?.appName);
+    const scope = cfg.get<string>('globalScanScope', 'current-ide');
+    const policyMode = cfg.get<string>('policyMode', 'balanced');
+    const scanTranscripts = this.resolveTranscriptSetting(cfg, hostIde);
+    const detectShadowAi = cfg.get<boolean>('detectShadowAi', false);
+
+    const hostItem = new vscode.TreeItem(`Host IDE: ${hostIde}`, vscode.TreeItemCollapsibleState.None);
+    hostItem.id = 'general.hostIde';
+    hostItem.iconPath = new vscode.ThemeIcon('desktop-download');
+    hostItem.tooltip = `Detected IDE host (${vscode.env?.appName || 'unknown'})`;
+    hostItem.contextValue = 'info';
+
+    const policyItem = new vscode.TreeItem(`Policy Mode: ${policyMode}`, vscode.TreeItemCollapsibleState.None);
+    policyItem.id = 'general.policyMode';
+    policyItem.iconPath = new vscode.ThemeIcon('law');
+    policyItem.command = { command: 'ide-shepherd.settings.cyclePolicyMode', title: 'Cycle Policy Mode' };
+    policyItem.tooltip = 'Click to cycle policy mode (strict -> balanced -> audit-only)';
+    policyItem.contextValue = 'toggleable';
+
+    const scopeItem = new vscode.TreeItem(`Global Scan Scope: ${scope}`, vscode.TreeItemCollapsibleState.None);
+    scopeItem.id = 'general.globalScanScope';
+    scopeItem.iconPath = new vscode.ThemeIcon('globe');
+    scopeItem.command = { command: 'ide-shepherd.settings.cycleGlobalScanScope', title: 'Cycle Global Scan Scope' };
+    scopeItem.tooltip = 'Click to cycle global scan scope (current-ide -> all-ides -> off)';
+    scopeItem.contextValue = 'toggleable';
+
+    const transcriptItem = new vscode.TreeItem(
+      `Agent Transcripts: ${scanTranscripts ? 'Enabled' : 'Disabled'}`,
+      vscode.TreeItemCollapsibleState.None,
+    );
+    transcriptItem.id = 'general.scanAgentTranscripts';
+    transcriptItem.iconPath = new vscode.ThemeIcon(scanTranscripts ? 'check' : 'x');
+    transcriptItem.command = {
+      command: 'ide-shepherd.settings.toggleTranscriptScan',
+      title: 'Toggle Agent Transcript Scanning',
+    };
+    transcriptItem.tooltip = 'Click to toggle scanning of local AI agent transcripts';
+    transcriptItem.contextValue = 'toggleable';
+
+    const shadowItem = new vscode.TreeItem(
+      `Shadow AI Detection: ${detectShadowAi ? 'Enabled' : 'Disabled'}`,
+      vscode.TreeItemCollapsibleState.None,
+    );
+    shadowItem.id = 'general.detectShadowAi';
+    shadowItem.iconPath = new vscode.ThemeIcon(detectShadowAi ? 'check' : 'x');
+    shadowItem.command = {
+      command: 'ide-shepherd.settings.toggleShadowAiDetection',
+      title: 'Toggle Shadow AI Detection',
+    };
+    shadowItem.tooltip = 'Click to toggle detection of other AI IDE directories';
+    shadowItem.contextValue = 'toggleable';
+
+    return [hostItem, policyItem, scopeItem, transcriptItem, shadowItem];
+  }
+
+  async cycleGlobalScanScope(): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('ide-shepherd');
+    const order = ['current-ide', 'all-ides', 'off'];
+    const current = cfg.get<string>('globalScanScope', 'current-ide');
+    const next = order[(order.indexOf(current) + 1) % order.length];
+    await cfg.update('globalScanScope', next, vscode.ConfigurationTarget.Global);
+    this._onDidChangeTreeData.fire();
+    vscode.window.showInformationMessage(`IDE Shepherd global scan scope set to: ${next}`);
+  }
+
+  async toggleTranscriptScan(): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('ide-shepherd');
+    const hostIde = detectHostIdeApp(vscode.env?.appName);
+    const current = this.resolveTranscriptSetting(cfg, hostIde);
+    const next = !current;
+    await cfg.update('scanAgentTranscripts', next, vscode.ConfigurationTarget.Global);
+    this._onDidChangeTreeData.fire();
+    vscode.window.showInformationMessage(`IDE Shepherd agent transcript scanning: ${next ? 'Enabled' : 'Disabled'}`);
+  }
+
+  async toggleShadowAiDetection(): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('ide-shepherd');
+    const current = cfg.get<boolean>('detectShadowAi', false);
+    const next = !current;
+    await cfg.update('detectShadowAi', next, vscode.ConfigurationTarget.Global);
+    this._onDidChangeTreeData.fire();
+    vscode.window.showInformationMessage(`IDE Shepherd Shadow AI detection: ${next ? 'Enabled' : 'Disabled'}`);
+  }
+
+  async cyclePolicyMode(): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('ide-shepherd');
+    const order = ['strict', 'balanced', 'audit-only'];
+    const current = cfg.get<string>('policyMode', 'balanced');
+    const next = order[(order.indexOf(current) + 1) % order.length];
+    await cfg.update('policyMode', next, vscode.ConfigurationTarget.Global);
+    this._onDidChangeTreeData.fire();
+    vscode.window.showInformationMessage(`IDE Shepherd policy mode set to: ${next}`);
   }
 
   private createCategoryItem(label: string, id: string, state: vscode.TreeItemCollapsibleState): SidebarTreeItem {

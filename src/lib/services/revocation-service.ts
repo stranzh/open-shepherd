@@ -3,18 +3,26 @@
  * (VS Marketplace RemovedPackages.md and Open VSX revoked feed) with a 24h cache.
  */
 
-import * as vscode from 'vscode';
 import { ExtensionInfo } from '../events/ext-events';
 import { ExecEvent } from '../events/process-events';
 import { IntegrityRuleType, SecurityEvent, SeverityLevel } from '../events/sec-events';
-import { ExtensionsRepository } from '../extensions';
-import { Logger } from '../logger';
-import { ExtensionChangeListener } from './extension-lifecycle-service';
-import { IDEStatusService } from './ide-status-service';
+import {
+  createDefaultReporter,
+  ExtensionDescriptor,
+  getDefaultUserExtensions,
+  resolveStateStore,
+  StateStore,
+  TelemetryReporter,
+} from '../runtime-host';
+import type { ExtensionChangeListener } from './extension-lifecycle-service';
 
 export interface RevocationServiceOptions {
   fetchFn?: typeof fetch;
   nowFn?: () => number;
+  stateStore?: StateStore;
+  stateFilePath?: string;
+  reporter?: TelemetryReporter;
+  extensionsProvider?: () => ExtensionDescriptor[];
 }
 
 interface RevocationCache {
@@ -30,15 +38,24 @@ export class RevocationService implements ExtensionChangeListener {
     'https://raw.githubusercontent.com/microsoft/vsmarketplace/main/RemovedPackages.md';
   private static readonly OPENVSX_REVOKED_URL = 'https://open-vsx.org/api/-/revoked';
 
-  private _context: vscode.ExtensionContext | null = null;
+  private _store: StateStore | null = null;
   private _cache: RevocationCache | null = null;
   private _alertedIds = new Set<string>();
   private _fetchFn: typeof fetch;
   private _nowFn: () => number;
+  private _reporter: TelemetryReporter;
+  private _extensionsProvider: () => ExtensionDescriptor[];
+  private _options?: RevocationServiceOptions;
 
   constructor(options?: RevocationServiceOptions) {
+    this._options = options;
     this._fetchFn = options?.fetchFn ?? globalThis.fetch;
     this._nowFn = options?.nowFn ?? (() => Date.now());
+    this._reporter = options?.reporter ?? createDefaultReporter();
+    this._extensionsProvider = options?.extensionsProvider ?? getDefaultUserExtensions;
+    if (options?.stateStore) {
+      this._store = options.stateStore;
+    }
   }
 
   static getInstance(): RevocationService {
@@ -48,28 +65,29 @@ export class RevocationService implements ExtensionChangeListener {
     return RevocationService._instance;
   }
 
-  async initialize(context: vscode.ExtensionContext): Promise<void> {
-    this._context = context;
-    const saved = context.globalState.get<RevocationCache>(RevocationService.STORAGE_KEY);
+  async initialize(contextOrStore?: unknown): Promise<void> {
+    this._store = resolveStateStore(contextOrStore ?? this._options?.stateStore, this._options?.stateFilePath);
+    const saved = this._store.get<RevocationCache>(RevocationService.STORAGE_KEY);
     if (saved && typeof saved === 'object' && Array.isArray(saved.revokedIds)) {
       this._cache = saved;
     }
 
     await this.checkExtensions();
-    Logger.info('RevocationService: Initialized');
+    this._reporter.info('RevocationService: Initialized');
   }
 
   async onExtensionChange(): Promise<void> {
     await this.checkExtensions();
   }
 
-  async checkExtensions(): Promise<void> {
+  async checkExtensions(): Promise<SecurityEvent[]> {
     const revokedIds = await this.getRevokedIds();
     if (revokedIds.size === 0) {
-      return;
+      return [];
     }
 
-    const extensions = ExtensionsRepository.getInstance().getUserExtensions();
+    const extensions = this._extensionsProvider();
+    const emitted: SecurityEvent[] = [];
     for (const ext of extensions) {
       const candidates = [ext.displayName?.toLowerCase()];
       const pkg = ext.packageJSON as { publisher?: string; name?: string } | undefined;
@@ -79,7 +97,7 @@ export class RevocationService implements ExtensionChangeListener {
       const matchedId = candidates.find((c): c is string => Boolean(c && revokedIds.has(c)));
       if (matchedId && !this._alertedIds.has(ext.id)) {
         this._alertedIds.add(ext.id);
-        Logger.warn(`RevocationService: Installed extension ${ext.id} is on the marketplace revocation list.`);
+        this._reporter.warn(`RevocationService: Installed extension ${ext.id} is on the marketplace revocation list.`);
 
         const extInfo = new ExtensionInfo(ext.id, ext.isActive, this._nowFn());
         const ev = new ExecEvent('extension-revocation-check', [ext.extensionPath], undefined, __filename, extInfo);
@@ -92,9 +110,13 @@ export class RevocationService implements ExtensionChangeListener {
             severity: SeverityLevel.HIGH,
           },
         ]);
-        await IDEStatusService.emitSecurityEvent(secEvent).catch(() => {});
+        emitted.push(secEvent);
+        if (this._reporter.emitSecurityEvent) {
+          await this._reporter.emitSecurityEvent(secEvent).catch(() => {});
+        }
       }
     }
+    return emitted;
   }
 
   private async getRevokedIds(): Promise<Set<string>> {
@@ -123,8 +145,8 @@ export class RevocationService implements ExtensionChangeListener {
 
     if (anySucceeded) {
       this._cache = { fetchedAt: this._nowFn(), revokedIds: Array.from(ids) };
-      if (this._context) {
-        await this._context.globalState.update(RevocationService.STORAGE_KEY, this._cache);
+      if (this._store) {
+        await this._store.update(RevocationService.STORAGE_KEY, this._cache);
       }
       return ids;
     }

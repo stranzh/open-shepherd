@@ -11,7 +11,12 @@ import * as path from 'path';
 import { WorkspaceFinding } from '../detection/workspace-rule-types';
 import { SeverityLevel } from '../lib/events/sec-events';
 import { parseSyslogEndpoint, sendSyslogPayload } from '../lib/services/syslog-transport';
+import { runDaemonCommand } from '../daemon/daemon-runner';
+import { runServiceCommand } from '../daemon/service-manager';
+import { runBootstrapCommand } from './bootstrap';
 import { ConsoleLogger } from './console-logger';
+import { runExecCommand } from './exec-wrapper';
+import { auditInstalledExtensions } from './extension-audit';
 import { CliExportFormat, formatWorkspaceFindings } from './formatters';
 import { HeadlessWorkspaceScanner } from './headless-scanner';
 import { collectIdeInventory, formatInventoryOcsf } from './inventory';
@@ -30,13 +35,22 @@ const VALID_FORMATS = new Set<CliExportFormat>(['jsonl', 'sarif', 'ocsf', 'cef']
 
 const USAGE_TEXT = [
   'Usage:',
-  '  open-shepherd scan [dir] [--global] [--inventory] [--format <jsonl|sarif|ocsf|cef>] [--syslog <udp|tcp|tls://host:port>]',
+  '  open-shepherd scan [dir] [--global] [--inventory] [--extensions] [--ide <id[,id...]>] [--no-transcripts] [--offline] [--format <jsonl|sarif|ocsf|cef>] [--syslog <udp|tcp|tls://host:port>]',
   '  open-shepherd scan-repo <github-url|owner/repo> [--ref <branch-or-sha>] [--token <token>] [--format <jsonl|sarif|ocsf|cef>] [--syslog <udp|tcp|tls://host:port>]',
   '  open-shepherd policy <audit|impact|generate> [options]',
+  '  open-shepherd daemon [--once] [--system|--user] [--config <path>] [--proxy]',
+  '  open-shepherd service <install|uninstall|status> [--system|--user] [--dry-run] [--config <path>]',
+  '  open-shepherd bootstrap [--status|--remove|--dry-run] [--home <dir>] [--ide <id[,id...]>]',
+  '  open-shepherd spokes <install|status|remove> [--dry-run] [--home <dir>] [--ide <id[,id...]>]',
+  '  open-shepherd exec [--mode <enforce|audit>] [--proxy-port <port>] [--no-proxy] -- <command> [args...]',
   '',
   'Options:',
   '  --global                 Scan user global AI/IDE configs (in addition to [dir] if provided)',
   '  --inventory              Emit OCSF Inventory Info (class_uid 5001) for installed IDEs and extensions',
+  '  --extensions             Audit installed IDE extensions (source, integrity, revocation, age-hold)',
+  '  --ide <id[,id...]>       Restrict global/inventory/extension scans to specific IDE IDs',
+  '  --no-transcripts         Skip Antigravity transcript.jsonl scanning during global scans',
+  '  --offline                Skip online marketplace revocation/age-hold queries during --extensions',
   '  --format <fmt>           Output format: jsonl (default), sarif, ocsf, cef',
   '  --syslog <endpoint>      Forward formatted lines to udp://, tcp://, or tls:// host:port',
   '  --ref <branch-or-sha>    Git branch, tag, or commit SHA for scan-repo',
@@ -60,6 +74,10 @@ interface ParsedScanArgs {
   help?: boolean;
   includeGlobal: boolean;
   inventory: boolean;
+  extensions: boolean;
+  offline: boolean;
+  noTranscripts: boolean;
+  targetIdes: string[];
   format: CliExportFormat;
   syslogEndpoint?: string;
   dirArg?: string;
@@ -68,6 +86,10 @@ interface ParsedScanArgs {
 function parseScanArgs(args: string[]): ParsedScanArgs {
   let includeGlobal = false;
   let inventory = false;
+  let extensions = false;
+  let offline = false;
+  let noTranscripts = false;
+  const targetIdes: string[] = [];
   let format: CliExportFormat = 'jsonl';
   let syslogEndpoint: string | undefined;
   let dirArg: string | undefined;
@@ -76,7 +98,18 @@ function parseScanArgs(args: string[]): ParsedScanArgs {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (!endOfFlags && (arg === '--help' || arg === '-h')) {
-      return { help: true, includeGlobal, inventory, format, syslogEndpoint, dirArg };
+      return {
+        help: true,
+        includeGlobal,
+        inventory,
+        extensions,
+        offline,
+        noTranscripts,
+        targetIdes,
+        format,
+        syslogEndpoint,
+        dirArg,
+      };
     }
     if (!endOfFlags && arg === '--') {
       endOfFlags = true;
@@ -88,6 +121,44 @@ function parseScanArgs(args: string[]): ParsedScanArgs {
     }
     if (!endOfFlags && arg === '--inventory') {
       inventory = true;
+      continue;
+    }
+    if (!endOfFlags && arg === '--extensions') {
+      extensions = true;
+      continue;
+    }
+    if (!endOfFlags && arg === '--offline') {
+      offline = true;
+      continue;
+    }
+    if (!endOfFlags && arg === '--no-transcripts') {
+      noTranscripts = true;
+      continue;
+    }
+    if (!endOfFlags && arg === '--ide') {
+      const next = args[++i];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Missing value for --ide');
+      }
+      targetIdes.push(
+        ...next
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
+      continue;
+    }
+    if (!endOfFlags && arg.startsWith('--ide=')) {
+      const rawIde = arg.slice('--ide='.length);
+      if (!rawIde) {
+        throw new Error('Missing value for --ide');
+      }
+      targetIdes.push(
+        ...rawIde
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
       continue;
     }
     if (!endOfFlags && arg === '--syslog') {
@@ -127,22 +198,6 @@ function parseScanArgs(args: string[]): ParsedScanArgs {
       format = parsedFmt;
       continue;
     }
-    if (!endOfFlags && arg === '--syslog') {
-      const next = args[++i];
-      if (!next || next.startsWith('-')) {
-        throw new Error('Missing value for --syslog');
-      }
-      syslogEndpoint = next;
-      continue;
-    }
-    if (!endOfFlags && arg.startsWith('--syslog=')) {
-      const rawSyslog = arg.slice('--syslog='.length);
-      if (!rawSyslog) {
-        throw new Error('Missing value for --syslog');
-      }
-      syslogEndpoint = rawSyslog;
-      continue;
-    }
     if (!endOfFlags && arg.startsWith('-')) {
       throw new Error(`Unknown option "${arg}" for command "scan"`);
     }
@@ -152,7 +207,7 @@ function parseScanArgs(args: string[]): ParsedScanArgs {
     dirArg = arg;
   }
 
-  return { includeGlobal, inventory, format, syslogEndpoint, dirArg };
+  return { includeGlobal, inventory, extensions, offline, noTranscripts, targetIdes, format, syslogEndpoint, dirArg };
 }
 
 interface ParsedScanRepoArgs {
@@ -297,6 +352,47 @@ export async function runCli(argv: string[], io?: Partial<CliIo>): Promise<numbe
     });
   }
 
+  if (command === 'daemon') {
+    return runDaemonCommand(rest, {
+      stdout: resolvedIo.stdout,
+      stderr: resolvedIo.stderr,
+      homeDir: resolvedIo.homeDir,
+    });
+  }
+
+  if (command === 'service') {
+    return runServiceCommand(rest, {
+      stdout: resolvedIo.stdout,
+      stderr: resolvedIo.stderr,
+      homeDir: resolvedIo.homeDir,
+    });
+  }
+
+  if (command === 'bootstrap') {
+    return runBootstrapCommand(
+      rest,
+      { stdout: resolvedIo.stdout, stderr: resolvedIo.stderr, homeDir: resolvedIo.homeDir },
+      'install',
+    );
+  }
+
+  if (command === 'spokes') {
+    return runBootstrapCommand(
+      rest,
+      { stdout: resolvedIo.stdout, stderr: resolvedIo.stderr, homeDir: resolvedIo.homeDir },
+      'install',
+    );
+  }
+
+  if (command === 'exec') {
+    return runExecCommand(rest, {
+      stdout: resolvedIo.stdout,
+      stderr: resolvedIo.stderr,
+      homeDir: resolvedIo.homeDir,
+      cwd: resolvedIo.cwd,
+    });
+  }
+
   if (command === 'scan') {
     let parsed: ParsedScanArgs;
     try {
@@ -313,7 +409,9 @@ export async function runCli(argv: string[], io?: Partial<CliIo>): Promise<numbe
     }
 
     if (parsed.inventory) {
-      const inv = collectIdeInventory(resolvedIo.homeDir);
+      const inv = collectIdeInventory(resolvedIo.homeDir, {
+        targetIdes: parsed.targetIdes.length > 0 ? parsed.targetIdes : undefined,
+      });
       const invOutput = formatInventoryOcsf(inv);
       if (invOutput.trim().length > 0) {
         resolvedIo.stdout(invOutput);
@@ -334,7 +432,7 @@ export async function runCli(argv: string[], io?: Partial<CliIo>): Promise<numbe
     format = parsed.format;
     syslogEndpoint = parsed.syslogEndpoint;
 
-    if (parsed.dirArg !== undefined || !parsed.includeGlobal) {
+    if (parsed.dirArg !== undefined || (!parsed.includeGlobal && !parsed.extensions)) {
       const baseCwd = resolvedIo.cwd ?? process.cwd();
       const targetPath = parsed.dirArg !== undefined ? path.resolve(baseCwd, parsed.dirArg) : baseCwd;
       targetLabel = targetPath;
@@ -361,7 +459,26 @@ export async function runCli(argv: string[], io?: Partial<CliIo>): Promise<numbe
       if (!targetLabel) {
         targetLabel = resolvedIo.homeDir ?? 'global';
       }
-      findings.push(...scanner.scanGlobalConfigs(resolvedIo.homeDir));
+      findings.push(
+        ...scanner.scanGlobalConfigs(resolvedIo.homeDir, {
+          targetIdes: parsed.targetIdes.length > 0 ? parsed.targetIdes : undefined,
+          includeTranscripts: parsed.noTranscripts ? false : undefined,
+        }),
+      );
+    }
+
+    if (parsed.extensions) {
+      if (!targetLabel) {
+        targetLabel = resolvedIo.homeDir ?? 'extensions';
+      }
+      findings.push(
+        ...(await auditInstalledExtensions({
+          homeDir: resolvedIo.homeDir,
+          targetIdes: parsed.targetIdes.length > 0 ? parsed.targetIdes : undefined,
+          fetchFn: resolvedIo.fetchFn,
+          offline: parsed.offline,
+        })),
+      );
     }
   } else if (command === 'scan-repo') {
     let parsed: ParsedScanRepoArgs;

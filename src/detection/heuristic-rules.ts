@@ -4,7 +4,7 @@
 
 import { HeuristicRule, PatternCategory } from '../lib/heuristics';
 import { SeverityLevel } from '../lib/events/sec-events';
-import { ExtensionPackageJSON } from '../lib/extensions';
+import type { ExtensionPackageJSON } from '../lib/runtime-host';
 
 /**
  * Heuristic rules for extension analysis

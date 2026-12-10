@@ -12,7 +12,8 @@ Welcome to the Open-Shepherd documentation. Use the guides below to install, con
   - [4.2 Neovim (`>= 0.9`)](#42-neovim--09)
   - [4.3 Claude Code & AI CLI Agents](#43-claude-code--ai-cli-agents)
   - [4.4 Antigravity App (GUI), Antigravity CLI (`agy`) & Antigravity IDE](#44-antigravity-app-gui-antigravity-cli-agy--antigravity-ide)
-  - [4.5 Headless CLI, CI/CD & Pre-Clone Scanning](./ci-and-hooks.md)
+  - [4.5 Zed Editor](#45-zed-editor)
+  - [4.6 Headless CLI, CI/CD & Pre-Clone Scanning](./ci-and-hooks.md)
 - [5. Step-by-Step Operational Guides](#5-step-by-step-operational-guides)
   - [Guide 1: Choosing a Policy Mode (`strict` vs `balanced` vs `audit-only`)](#guide-1-choosing-a-policy-mode-strict-vs-balanced-vs-audit-only)
   - [Guide 2: Scanning Workspaces, MCP Servers & AI Agent Rules](#guide-2-scanning-workspaces-mcp-servers--ai-agent-rules)
@@ -33,6 +34,11 @@ Welcome to the Open-Shepherd documentation. Use the guides below to install, con
 - **Pre-Execution Workspace & AI Config Scanner** (`src/scanner/workspace-security-scanner.ts`, `src/detection/workspace-rules.ts`): Audits `.vscode/settings.json`, `.vscode/tasks.json` (`runOn: "folderOpen"`, OS-specific task blocks), `.vscode/launch.json`, `.git/config` (`fsmonitor`, `sshCommand`, `hooksPath`, `credential.helper`), active `.git/hooks/*`, `.devcontainer/devcontainer.json`, `package.json` install scripts, `.npmrc`/`pip.conf`, MCP configs (`.vscode/mcp.json`, `.mcp.json`, `.cursor/mcp.json`, `.agents/mcp_config.json`, `~/.gemini/config/mcp_config.json`, `~/.claude.json`, `~/.config/Claude/claude_desktop_config.json`), AI instruction/skill files (`.cursorrules`, `.cursor/rules/*`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.agents/rules/*`, `.agents/agents/*`, `.agents/skills/*/SKILL.md`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`) for hidden Unicode/bidi/HTML-comment prompt injection, Antigravity lifecycle hooks (`.agents/hooks.json`, `~/.gemini/config/hooks.json`), Antigravity CLI permissions (`~/.gemini/antigravity-cli/settings.json`), global Antigravity skills/plugins, and recent Antigravity conversation transcripts (`transcript.jsonl`).
 - **Extension Integrity & Allowlists** (`src/lib/services/extension-integrity-service.ts`, `src/lib/services/allowlist-service.ts`): Computes SHA-256 baselines for installed extensions (`package.json` + entrypoint), alerts on silent mid-version drift (`INTEGRITY_DRIFT`), and supports session-only (`Allow once (session)`), TTL-bound, and integrity-pinned allowlist entries.
 - **Policy Modes & SIEM Export** (`src/lib/services/policy-service.ts`, `src/lib/services/siem-exporter.ts`): Supports `audit-only`, `balanced` (default), and `strict` policy modes (`ide-shepherd.policyMode`), plus one-click export (`ide-shepherd.exportEvents`) in `jsonl`, `cef`, `ocsf`, and `sarif` formats alongside `~/.open-shepherd/events.jsonl` and `OPEN_SHEPHERD_WEBHOOK`.
+
+### Zed Editor
+
+- **Runtime MCP Tool-Call Guard & Context Server (`zed-plugin/`)**: `zed-plugin/zed-mcp-guard.mjs` wraps Zed `context_servers` / custom `agent_servers` (`wrap` mode) to intercept `tools/call` requests before execution and block dangerous shell commands, sensitive file access, and metadata/exfiltration URLs, or runs as a standalone `open-shepherd` MCP server (`serve` mode) emitting `source: "zed"` events to `~/.open-shepherd/events.jsonl`.
+- **Static Config, Extension & Version Auditing (`src/cli/`, `src/detection/`)**: Audits `.zed/settings.json` (`context_servers`, `agent_servers`, `agent.always_allow_tool_actions`, `agent.tool_permissions`, `language_models.*.api_url`, workspace `lsp.*.binary.path`, `terminal.shell`, `terminal.env`, `load_direnv`), `.zed/tasks.json`, `.zed/debug.json`, `.rules`, global `~/.config/zed/{settings,tasks,debug}.json`, `~/.config/zed/AGENTS.md`, `~/.config/zed/prompts/*.md`, pre-IDEsaster Zed version (`< 0.165.4`), and installed Zed extensions (`extension.toml`).
 
 ### Neovim (`>= 0.9`)
 
@@ -65,7 +71,7 @@ All adapters emit a unified JSONL event format to `~/.open-shepherd/events.jsonl
 ```json
 {
   "timestamp": "2026-11-17T13:00:00.000Z",
-  "source": "vscode | neovim | agent-hook | proxy-guard",
+  "source": "vscode | neovim | zed | agent-hook | proxy-guard",
   "event_type": "terminal_open | sensitive_file_write | PreToolUse | network_egress | ...",
   "severity": "info | warn | high | critical",
   "details": {}
@@ -221,6 +227,47 @@ All adapters emit a unified JSONL event format to `~/.open-shepherd/events.jsonl
 
    The proxy should respond with `403` (`Blocked by Open Shepherd Proxy Guard`) and append a `source: "proxy-guard"` event to `~/.open-shepherd/events.jsonl`.
 
+### 4.5 Zed Editor
+
+1. **Add Open Shepherd to `~/.config/zed/settings.json`** (see [`zed-plugin/settings.example.json`](../zed-plugin/settings.example.json)):
+   - **`serve` mode:** Exposes `open_shepherd_status` and `open_shepherd_scan_workspace` tools directly inside Zed's Agent Panel.
+   - **`wrap` mode:** Wraps third-party `context_servers` (or custom `agent_servers`) over stdio to enforce `PreToolUse` policies and log `source: "zed"` events to `~/.open-shepherd/events.jsonl` (respecting `OPEN_SHEPHERD_MODE=enforce|audit`).
+
+   ```json
+   {
+     "context_servers": {
+       "open-shepherd": { "command": "node", "args": ["/path/to/open-shepherd/zed-plugin/zed-mcp-guard.mjs", "serve"] },
+       "filesystem-guarded": {
+         "command": "node",
+         "args": [
+           "/path/to/open-shepherd/zed-plugin/zed-mcp-guard.mjs",
+           "wrap",
+           "--name",
+           "filesystem",
+           "--",
+           "npx",
+           "@modelcontextprotocol/server-filesystem",
+           "/path/to/workspace"
+         ]
+       }
+     }
+   }
+   ```
+
+2. **Scan Zed configs & extensions from the CLI:**
+
+   ```bash
+   open-shepherd scan . --global --ide zed --no-transcripts
+   open-shepherd scan --inventory --ide zed
+   open-shepherd scan --extensions
+   ```
+
+### 4.6 Host Daemon, Spoke Bootstrapper & CLI Exec Wrapper
+
+- **Host-independent daemon & service:** `open-shepherd daemon` watches IDE/AI configs, Visual Studio Windows `AppData` MCP/settings, extension supply-chain drift, covert tunnels, and optional local HTTP/CONNECT proxy traffic with zero VS Code installation required. Use `open-shepherd service install --system` (elevated Windows Service / `systemd` / `LaunchDaemon` with Named Pipe IPC collector) or `--user` (Scheduled Task fallback).
+- **Auto-bootstrapper (`open-shepherd bootstrap` / `spokes install|status|remove`):** Idempotently registers hooks and MCP wrappers (with `.open-shepherd.bak` backups) for Claude Code, Antigravity, Zed, Gemini CLI (`BeforeTool`), OpenCode (`tool.execute.before`), and CodeBuddy.
+- **Universal CLI wrapper (`open-shepherd exec -- <agent>`):** Enforces unsafe-CWD checks (`$HOME`, `Downloads`), pins `HTTP_PROXY`/`HTTPS_PROXY` to the proxy guard, and logs hash-chained session events for hookless CLIs.
+
 ---
 
 ## 5. Step-by-Step Operational Guides
@@ -267,12 +314,12 @@ Open-Shepherd separates **detection** from **blocking** using policy modes:
 
 **What is scanned:**
 
-| Category                | Files Checked                                                                                                                                                                                                                                                                                                                                         | What It Flags                                                            |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| VS Code & Devcontainers | `.vscode/settings.json`, `.vscode/tasks.json`, `.vscode/launch.json`, `.devcontainer/devcontainer.json`                                                                                                                                                                                                                                               | Auto-run tasks (`folderOpen`), suspicious commands/hooks                 |
-| Git & Package Managers  | `.git/config`, `.git/hooks/*` (non-`.sample`), `package.json`, `.npmrc`, `pip.conf`                                                                                                                                                                                                                                                                   | Active git hook scripts, lifecycle scripts, custom indexes               |
-| MCP Server Configs      | `.vscode/mcp.json`, `.mcp.json`, `.cursor/mcp.json`, `.agents/mcp_config.json`, `~/.claude.json`, `~/.config/Claude/claude_desktop_config.json`, `~/.gemini/config/mcp_config.json`                                                                                                                                                                   | Untrusted/malicious MCP server commands and URLs                         |
-| AI Rules, Skills & CLI  | `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*`, `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`, `.agents/rules/*`, `.agents/agents/*`, `.agents/skills/*/SKILL.md`, `.agents/hooks.json`, `~/.gemini/config/hooks.json`, `~/.gemini/antigravity-cli/settings.json`, global skills/plugins & transcripts | Prompt-injection patterns, hidden shell directives, unsafe hook commands |
+| Category                | Files Checked                                                                                                                                                                                                                                                                                                                                                                                                                       | What It Flags                                                            |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| VS Code & Devcontainers | `.vscode/settings.json`, `.vscode/tasks.json`, `.vscode/launch.json`, `.devcontainer/devcontainer.json`                                                                                                                                                                                                                                                                                                                             | Auto-run tasks (`folderOpen`), suspicious commands/hooks                 |
+| Git & Package Managers  | `.git/config`, `.git/hooks/*` (non-`.sample`), `package.json`, `.npmrc`, `pip.conf`                                                                                                                                                                                                                                                                                                                                                 | Active git hook scripts, lifecycle scripts, custom indexes               |
+| MCP Server Configs      | `.vscode/mcp.json`, `.mcp.json`, `.cursor/mcp.json`, `.zed/settings.json` (`context_servers` / `agent_servers`), `.agents/mcp_config.json`, `~/.claude.json`, `~/.config/Claude/claude_desktop_config.json`, `~/.gemini/config/mcp_config.json`, `~/.config/zed/settings.json`                                                                                                                                                      | Untrusted/malicious MCP server commands and URLs                         |
+| AI Rules, Skills & CLI  | `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.rules`, `.cursorrules`, `.cursor/rules/*`, `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`, `.zed/tasks.json`, `.zed/debug.json`, `~/.config/zed/prompts/*.md`, `.agents/rules/*`, `.agents/agents/*`, `.agents/skills/*/SKILL.md`, `.agents/hooks.json`, `~/.gemini/config/hooks.json`, `~/.gemini/antigravity-cli/settings.json`, global skills/plugins & transcripts | Prompt-injection patterns, hidden shell directives, unsafe hook commands |
 
 > **Tip:** Workspaces marked as trusted via `TrustedWorkspaceService` are skipped during workspace scans; you can revoke workspace trust if you want a previously trusted repo re-scanned.
 

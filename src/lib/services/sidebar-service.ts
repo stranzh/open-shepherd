@@ -93,6 +93,22 @@ export class SidebarService {
     await this._settingsProvider.toggleDatadogTelemetry();
   }
 
+  async cycleGlobalScanScope(): Promise<void> {
+    await this._settingsProvider.cycleGlobalScanScope();
+  }
+
+  async toggleTranscriptScan(): Promise<void> {
+    await this._settingsProvider.toggleTranscriptScan();
+  }
+
+  async toggleShadowAiDetection(): Promise<void> {
+    await this._settingsProvider.toggleShadowAiDetection();
+  }
+
+  async cyclePolicyMode(): Promise<void> {
+    await this._settingsProvider.cyclePolicyMode();
+  }
+
   // Task timeline methods
   addTaskEvent(event: TaskTimelineEvent): void {
     this._taskTimelineProvider.addTaskEvent(event);

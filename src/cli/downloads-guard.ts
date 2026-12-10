@@ -11,6 +11,7 @@ const DOWNLOADS_INSTRUCTION_FILES = [
   'GEMINI.md',
   '.cursorrules',
   '.windsurfrules',
+  '.rules',
   '.mcp.json',
   'mcp.json',
 ];

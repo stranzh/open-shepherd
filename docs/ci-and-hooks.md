@@ -58,7 +58,7 @@ If you want to run the check only when relevant config files are staged:
 #!/usr/bin/env sh
 set -eu
 
-STAGED_CONFIGS=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)(\.vscode/|\.devcontainer/|\.claude/|\.cursor/|\.cursorrules|\.agents/|\.agent/|\.kiro/|\.codex/|\.trae/|\.qoder/|\.zed/|\.opencode/|opencode\.json|package\.json|\.npmrc|pip\.conf|\.mcp\.json|mcp\.json|mcp_config\.json|CLAUDE\.md|AGENTS\.md|AGENTS\.override\.md|GEMINI\.md|SKILL\.md|\.windsurfrules|\.clinerules|\.github/copilot-instructions\.md|\.gitmodules|\.husky/|\.pre-commit-config\.yaml)' || true)
+STAGED_CONFIGS=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)(\.vscode/|\.devcontainer/|\.claude/|\.cursor/|\.cursorrules|\.agents/|\.agent/|\.kiro/|\.codex/|\.trae/|\.qoder/|\.zed/|\.rules$|\.opencode/|opencode\.json|package\.json|\.npmrc|pip\.conf|\.mcp\.json|mcp\.json|mcp_config\.json|CLAUDE\.md|AGENTS\.md|AGENTS\.override\.md|GEMINI\.md|SKILL\.md|\.windsurfrules|\.clinerules|\.github/copilot-instructions\.md|\.gitmodules|\.husky/|\.pre-commit-config\.yaml)' || true)
 
 if [ -n "$STAGED_CONFIGS" ]; then
   npx --no-install open-shepherd scan . --format jsonl
@@ -182,6 +182,8 @@ GEMINI.md               @your-org/security-team
 .cursorrules            @your-org/security-team
 .claude/                @your-org/security-team
 .agents/                @your-org/security-team
+.zed/                   @your-org/security-team
+.rules                  @your-org/security-team
 .vscode/                @your-org/security-team
 .devcontainer/          @your-org/security-team
 .mcp.json               @your-org/security-team

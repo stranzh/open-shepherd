@@ -9,12 +9,13 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { ScanReporter } from '../cli/console-logger';
-import { HeadlessWorkspaceScanner, ScanDirectoryOptions } from '../cli/headless-scanner';
+import { HeadlessWorkspaceScanner, ScanDirectoryOptions, ScanGlobalOptions } from '../cli/headless-scanner';
 import { WorkspaceFinding } from '../detection/workspace-rules';
 import { WorkspaceInfo } from '../lib/events/ext-events';
 import { SecurityEvent, SeverityLevel } from '../lib/events/sec-events';
 import { TaskEvent } from '../lib/events/task-events';
 import { Logger } from '../lib/logger';
+import { detectHostIdeApp } from '../lib/runtime-host';
 import { IDEStatusService } from '../lib/services/ide-status-service';
 import { TrustedWorkspaceService } from '../lib/services/trusted-workspace-service';
 
@@ -84,28 +85,45 @@ export class WorkspaceSecurityScanner {
     return this.headless.scanDirectory(rootDir, options);
   }
 
-  scanGlobalConfigs(homeDir?: string): WorkspaceFinding[] {
-    return this.headless.scanGlobalConfigs(homeDir);
+  scanGlobalConfigs(homeDir?: string, options?: ScanGlobalOptions): WorkspaceFinding[] {
+    return this.headless.scanGlobalConfigs(homeDir, options);
   }
 
-  async scanAllWorkspaces(includeGlobalMcp = true): Promise<WorkspaceFinding[]> {
+  async scanAllWorkspaces(includeGlobalMcp = true, homeDir?: string): Promise<WorkspaceFinding[]> {
     const allFindings: WorkspaceFinding[] = [];
     const folders = vscode.workspace.workspaceFolders ?? [];
+    const hostIde = detectHostIdeApp(vscode.env?.appName);
+    const cfg = vscode.workspace.getConfiguration('ide-shepherd');
+    const scope = cfg.get<'current-ide' | 'all-ides' | 'off'>('globalScanScope', 'current-ide');
+    const inspectedTranscripts = cfg.inspect<boolean>('scanAgentTranscripts');
+    const explicitTranscripts = inspectedTranscripts?.workspaceValue ?? inspectedTranscripts?.globalValue;
+    const includeTranscripts =
+      explicitTranscripts !== undefined
+        ? Boolean(explicitTranscripts)
+        : cfg.get<boolean>('scanAgentTranscripts', hostIde === 'antigravity');
+    const detectShadowAi = cfg.get<boolean>('detectShadowAi', false);
 
     for (const folder of folders) {
       const folderPath = folder.uri.fsPath;
       if (TrustedWorkspaceService.getInstance().isTrusted(folderPath)) {
         continue;
       }
-      const findings = this.scanDirectory(folderPath);
+      const findings = this.scanDirectory(folderPath, { includeShadowAi: detectShadowAi });
       allFindings.push(...findings);
       if (findings.length > 0) {
         await this.reportFindings(findings, folder.name, folderPath);
       }
     }
 
-    if (includeGlobalMcp) {
-      allFindings.push(...this.scanGlobalConfigs());
+    if (includeGlobalMcp && scope !== 'off') {
+      const globalOpts: ScanGlobalOptions = {
+        targetIdes: scope === 'current-ide' ? [hostIde] : undefined,
+        includeTranscripts,
+        includeShadowAi: detectShadowAi,
+        includeDownloads: scope === 'all-ides',
+        includeTunnels: scope === 'all-ides' || ['vscode', 'vscodium', 'cursor', 'windsurf'].includes(hostIde),
+      };
+      allFindings.push(...this.scanGlobalConfigs(homeDir, globalOpts));
       if (this.pendingReports.size > 0) {
         await Promise.all(Array.from(this.pendingReports));
       }

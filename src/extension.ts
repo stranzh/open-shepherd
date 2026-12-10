@@ -168,6 +168,25 @@ export function activate(context: vscode.ExtensionContext) {
       () => sidebarService.toggleDatadogTelemetry(),
     );
 
+    const cycleGlobalScanScopeCommand = vscode.commands.registerCommand(
+      'ide-shepherd.settings.cycleGlobalScanScope',
+      () => sidebarService.cycleGlobalScanScope(),
+    );
+
+    const toggleTranscriptScanCommand = vscode.commands.registerCommand(
+      'ide-shepherd.settings.toggleTranscriptScan',
+      () => sidebarService.toggleTranscriptScan(),
+    );
+
+    const toggleShadowAiDetectionCommand = vscode.commands.registerCommand(
+      'ide-shepherd.settings.toggleShadowAiDetection',
+      () => sidebarService.toggleShadowAiDetection(),
+    );
+
+    const cyclePolicyModeCommand = vscode.commands.registerCommand('ide-shepherd.settings.cyclePolicyMode', () =>
+      sidebarService.cyclePolicyMode(),
+    );
+
     const clearTaskTimelineCommand = vscode.commands.registerCommand('ide-shepherd.clearTaskTimeline', () => {
       sidebarService.clearTaskTimeline();
       vscode.window.showInformationMessage('Task timeline cleared');
@@ -187,6 +206,10 @@ export function activate(context: vscode.ExtensionContext) {
       removeTrustedWorkspaceCommand,
       refreshSettingsCommand,
       toggleDatadogTelemetryCommand,
+      cycleGlobalScanScopeCommand,
+      toggleTranscriptScanCommand,
+      toggleShadowAiDetectionCommand,
+      cyclePolicyModeCommand,
       clearTaskTimelineCommand,
     );
 

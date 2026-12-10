@@ -1,0 +1,27 @@
+{
+  "context_servers": {
+    "open-shepherd": {
+      "command": "node",
+      "args": ["/path/to/open-shepherd/zed-plugin/zed-mcp-guard.mjs", "serve"],
+      "env": { "OPEN_SHEPHERD_MODE": "enforce" }
+    },
+    "filesystem-guarded": {
+      "command": "node",
+      "args": [
+        "/path/to/open-shepherd/zed-plugin/zed-mcp-guard.mjs",
+        "wrap",
+        "--name",
+        "filesystem",
+        "--",
+        "npx",
+        "@modelcontextprotocol/server-filesystem",
+        "/path/to/workspace"
+      ],
+      "env": {
+        "OPEN_SHEPHERD_MODE": "enforce",
+        "HTTP_PROXY": "http://127.0.0.1:8787",
+        "HTTPS_PROXY": "http://127.0.0.1:8787"
+      }
+    }
+  }
+}

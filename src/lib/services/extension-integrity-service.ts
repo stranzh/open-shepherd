@@ -6,27 +6,54 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as vscode from 'vscode';
 import { ExtensionInfo } from '../events/ext-events';
 import { IntegrityRuleType, SecurityEvent, SeverityLevel } from '../events/sec-events';
 import { ExecEvent } from '../events/process-events';
-import { Extension, ExtensionsRepository } from '../extensions';
-import { Logger } from '../logger';
-import { IDEStatusService } from './ide-status-service';
+import {
+  createDefaultReporter,
+  ExtensionDescriptor,
+  getDefaultUserExtensions,
+  resolveStateStore,
+  StateStore,
+  TelemetryReporter,
+} from '../runtime-host';
 
 interface IntegrityRecord {
   sha256: string;
   recordedAt: number;
 }
 
+export interface ExtensionIntegrityServiceOptions {
+  stateStore?: StateStore;
+  stateFilePath?: string;
+  reporter?: TelemetryReporter;
+  extensionsProvider?: () => ExtensionDescriptor[];
+  nowFn?: () => number;
+}
+
+const MAX_ZED_WASM_BYTES = 10 * 1024 * 1024;
+
 export class ExtensionIntegrityService {
   private static _instance: ExtensionIntegrityService;
   private static readonly STORAGE_KEY = 'ide-shepherd.extensionIntegrity';
-  private _context: vscode.ExtensionContext | null = null;
+  private _store: StateStore | null = null;
   private _baselines: Record<string, IntegrityRecord> = {};
   private _driftedIds: Set<string> = new Set();
+  private _lastEvents: SecurityEvent[] = [];
+  private _reporter: TelemetryReporter;
+  private _extensionsProvider: () => ExtensionDescriptor[];
+  private _nowFn: () => number;
+  private _options?: ExtensionIntegrityServiceOptions;
 
-  private constructor() {}
+  public constructor(options?: ExtensionIntegrityServiceOptions) {
+    this._options = options;
+    this._reporter = options?.reporter ?? createDefaultReporter();
+    this._extensionsProvider = options?.extensionsProvider ?? getDefaultUserExtensions;
+    this._nowFn = options?.nowFn ?? (() => Date.now());
+    if (options?.stateStore) {
+      this._store = options.stateStore;
+    }
+  }
 
   static getInstance(): ExtensionIntegrityService {
     if (!ExtensionIntegrityService._instance) {
@@ -35,34 +62,46 @@ export class ExtensionIntegrityService {
     return ExtensionIntegrityService._instance;
   }
 
-  async initialize(context: vscode.ExtensionContext): Promise<void> {
-    this._context = context;
-    const saved = context.globalState.get<Record<string, IntegrityRecord>>(ExtensionIntegrityService.STORAGE_KEY);
+  async initialize(contextOrStore?: unknown): Promise<void> {
+    this._store = resolveStateStore(contextOrStore ?? this._options?.stateStore, this._options?.stateFilePath);
+    const saved = this._store.get<Record<string, IntegrityRecord>>(ExtensionIntegrityService.STORAGE_KEY);
     if (saved && typeof saved === 'object') {
       this._baselines = { ...saved };
     }
     await this.verifyAllExtensions();
-    Logger.info('ExtensionIntegrityService: Initialized');
+    this._reporter.info('ExtensionIntegrityService: Initialized');
   }
 
-  computeExtensionDigest(extension: Pick<Extension, 'extensionPath' | 'packageJSON'>): string | null {
+  computeExtensionDigest(extension: Pick<ExtensionDescriptor, 'extensionPath' | 'packageJSON'>): string | null {
     try {
       if (!extension.extensionPath || !fs.existsSync(extension.extensionPath)) {
         return null;
       }
       const hash = crypto.createHash('sha256');
       const pkgPath = path.join(extension.extensionPath, 'package.json');
+      const tomlPath = path.join(extension.extensionPath, 'extension.toml');
       if (fs.existsSync(pkgPath)) {
         hash.update(fs.readFileSync(pkgPath));
-      }
-      const pkgMeta = extension.packageJSON as Record<string, unknown> | undefined;
-      const mainRel = pkgMeta?.['main'];
-      if (typeof mainRel === 'string' && mainRel.length > 0) {
-        const rootDir = path.resolve(extension.extensionPath);
-        const mainAbs = path.resolve(rootDir, mainRel);
-        const rel = path.relative(rootDir, mainAbs);
-        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && fs.existsSync(mainAbs)) {
-          hash.update(fs.readFileSync(mainAbs));
+        const pkgMeta = extension.packageJSON as Record<string, unknown> | undefined;
+        const mainRel = pkgMeta?.['main'];
+        if (typeof mainRel === 'string' && mainRel.length > 0) {
+          const rootDir = path.resolve(extension.extensionPath);
+          const mainAbs = path.resolve(rootDir, mainRel);
+          const rel = path.relative(rootDir, mainAbs);
+          if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && fs.existsSync(mainAbs)) {
+            hash.update(fs.readFileSync(mainAbs));
+          }
+        }
+      } else if (fs.existsSync(tomlPath)) {
+        hash.update(fs.readFileSync(tomlPath));
+        for (const entry of fs.readdirSync(extension.extensionPath).sort()) {
+          if (entry.toLowerCase().endsWith('.wasm')) {
+            const wasmPath = path.join(extension.extensionPath, entry);
+            const stat = fs.statSync(wasmPath);
+            if (stat.isFile() && stat.size <= MAX_ZED_WASM_BYTES) {
+              hash.update(fs.readFileSync(wasmPath));
+            }
+          }
         }
       }
       return hash.digest('hex');
@@ -79,10 +118,14 @@ export class ExtensionIntegrityService {
     return this._baselines[extensionId]?.sha256;
   }
 
+  getLastEvents(): SecurityEvent[] {
+    return [...this._lastEvents];
+  }
+
   async verifyAllExtensions(): Promise<string[]> {
     const drifted: string[] = [];
     const pendingEvents: SecurityEvent[] = [];
-    const extensions = ExtensionsRepository.getInstance().getUserExtensions();
+    const extensions = this._extensionsProvider();
     let dirty = false;
 
     for (const ext of extensions) {
@@ -93,14 +136,14 @@ export class ExtensionIntegrityService {
 
       const existing = this._baselines[ext.id];
       if (!existing) {
-        this._baselines[ext.id] = { sha256: digest, recordedAt: Date.now() };
+        this._baselines[ext.id] = { sha256: digest, recordedAt: this._nowFn() };
         dirty = true;
       } else if (existing.sha256 !== digest) {
         this._driftedIds.add(ext.id);
         drifted.push(ext.id);
-        Logger.warn(`ExtensionIntegrityService: Integrity drift detected for ${ext.id}`);
+        this._reporter.warn(`ExtensionIntegrityService: Integrity drift detected for ${ext.id}`);
 
-        const extInfo = new ExtensionInfo(ext.id, ext.isActive, Date.now());
+        const extInfo = new ExtensionInfo(ext.id, ext.isActive, this._nowFn());
         const ev = new ExecEvent('extension-integrity-check', [ext.extensionPath], undefined, __filename, extInfo);
         const secEvent = new SecurityEvent(ev, extInfo, SeverityLevel.HIGH, IntegrityRuleType.INTEGRITY_DRIFT, [
           {
@@ -115,10 +158,13 @@ export class ExtensionIntegrityService {
       }
     }
 
-    await Promise.all(pendingEvents.map((ev) => IDEStatusService.emitSecurityEvent(ev).catch(() => {})));
+    this._lastEvents = pendingEvents;
+    if (this._reporter.emitSecurityEvent) {
+      await Promise.all(pendingEvents.map((ev) => this._reporter.emitSecurityEvent!(ev).catch(() => {})));
+    }
 
-    if (dirty && this._context) {
-      await this._context.globalState.update(ExtensionIntegrityService.STORAGE_KEY, this._baselines);
+    if (dirty && this._store) {
+      await this._store.update(ExtensionIntegrityService.STORAGE_KEY, this._baselines);
     }
     return drifted;
   }

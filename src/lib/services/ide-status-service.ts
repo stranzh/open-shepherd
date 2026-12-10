@@ -10,6 +10,7 @@ import { IDEStatus, IDEStatusData, PlatformType } from '../ide-status';
 import { SidebarService } from './sidebar-service';
 import { CONFIG } from '../config';
 import { Logger } from '../logger';
+import { detectHostIdeApp } from '../runtime-host';
 import { emitEvent } from '../transport';
 import { DatadogTelemetryService } from './datadog/datadog-service';
 
@@ -167,6 +168,7 @@ export class IDEStatusService {
     const sevMap: Record<string, 'info' | 'warn' | 'high'> = { low: 'info', medium: 'warn', high: 'high' };
     emitEvent({
       source: 'vscode',
+      ide_app: detectHostIdeApp(vscode.env?.appName),
       event_type: String(event.securityEventType),
       severity: sevMap[event.severity] || 'warn',
       details: {

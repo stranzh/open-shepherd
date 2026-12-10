@@ -384,3 +384,30 @@ test('T4: check-missing-heartbeat.mjs detects missing host on fixture', () => {
   assert.equal(alert.event_type, 'MissingHeartbeatAlert');
   assert.equal(alert.host, 'dev-laptop-02');
 });
+
+test('Gemini CLI BeforeTool returns deny/allow JSON and evaluateOpenCodeTool logs and blocks', async () => {
+  const { base, projectDir, logFile } = makeTempProject();
+  try {
+    const denyRes = runHookSync(
+      JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'rm -rf /' }, cwd: projectDir }),
+      { logFile, homeDir: base, cwd: projectDir, arg: 'BeforeTool' },
+    );
+    assert.equal(denyRes.status, 0);
+    const denyOut = JSON.parse(denyRes.stdout.trim());
+    assert.equal(denyOut.decision, 'deny');
+
+    const allowRes = runHookSync(
+      JSON.stringify({ tool_name: 'read_file', tool_input: { file_path: 'README.md' }, cwd: projectDir }),
+      { logFile, homeDir: base, cwd: projectDir, arg: 'BeforeTool' },
+    );
+    assert.equal(allowRes.status, 0);
+    assert.deepEqual(JSON.parse(allowRes.stdout.trim()), { decision: 'allow' });
+
+    const { evaluateOpenCodeTool } = await import('./shepherd-hook.mjs');
+    const blocked = evaluateOpenCodeTool('bash', { command: 'rm -rf /' }, projectDir, { logPath: logFile });
+    assert.equal(blocked.blocked, true);
+    assert.equal(blocked.allowed, false);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

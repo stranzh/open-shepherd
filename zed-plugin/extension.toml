@@ -1,0 +1,10 @@
+id = "open-shepherd"
+name = "Open Shepherd Security"
+version = "1.0.0"
+schema_version = 1
+authors = ["Open Shepherd Contributors"]
+description = "Runtime MCP tool-call enforcement, workspace config scanning, and audit logging to ~/.open-shepherd/events.jsonl for Zed."
+repository = "https://github.com/stranzh/open-shepherd"
+
+[context_servers.open-shepherd]
+name = "Open Shepherd Security Scanner"

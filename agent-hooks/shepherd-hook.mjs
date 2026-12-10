@@ -5,6 +5,7 @@
 
 import crypto from 'crypto';
 import fs from 'fs';
+import net from 'net';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -35,6 +36,7 @@ const TOOL_INPUT_KEYS = [
   'command',
   'CommandLine',
   'file_path',
+  'filePath',
   'path',
   'AbsolutePath',
   'TargetFile',
@@ -50,6 +52,7 @@ const TOOL_INPUT_KEYS = [
 
 const FILE_PATH_KEYS = [
   'file_path',
+  'filePath',
   'path',
   'AbsolutePath',
   'TargetFile',
@@ -394,7 +397,7 @@ function readLastChainState(targetLogPath) {
   return { seq: nextSeq, prevSha256 };
 }
 
-function appendEventWithChain(targetLogPath, event) {
+export function appendEventWithChain(targetLogPath, event) {
   fs.mkdirSync(path.dirname(targetLogPath), { recursive: true, mode: 0o700 });
   const lockPath = `${targetLogPath}.lock`;
   const locked = acquireLockSync(lockPath);
@@ -420,6 +423,18 @@ function appendEventWithChain(targetLogPath, event) {
 }
 
 function writeLogBestEffort(targetLogPath, event) {
+  const ipcPath = process.env.OPEN_SHEPHERD_IPC_PATH;
+  if (ipcPath) {
+    try {
+      const socket = net.createConnection(ipcPath);
+      socket.setTimeout(150);
+      socket.on('connect', () => socket.end(JSON.stringify(event) + '\n'));
+      socket.on('timeout', () => socket.destroy());
+      socket.on('error', () => socket.destroy());
+    } catch {
+      // Fallback to local log below
+    }
+  }
   try {
     appendEventWithChain(targetLogPath, event);
   } catch (writeErr) {
@@ -428,7 +443,42 @@ function writeLogBestEffort(targetLogPath, event) {
   }
 }
 
-function buildEnvelopeMeta() {
+export function evaluateOpenCodeTool(toolName, toolArgs, cwd, options = {}) {
+  const mode = options.mode === 'audit' ? 'audit' : options.mode === 'enforce' ? 'enforce' : policyMode;
+  const targetLog = options.logPath || logPath;
+  const sessionCwd = cwd || process.cwd();
+  const payload = { tool_name: toolName, tool_input: toolArgs || {}, cwd: sessionCwd };
+  const violation = evaluatePolicy(payload, 'PreToolUse', sessionCwd);
+  const blocked = Boolean(violation && mode === 'enforce');
+  const rawCommand = extractRawCommand(toolArgs || {});
+  const commandLen = rawCommand !== null ? rawCommand.length : null;
+  const commandSha256 =
+    rawCommand !== null ? crypto.createHash('sha256').update(rawCommand, 'utf8').digest('hex') : null;
+  const { summary: summarizedInput, fieldTruncated } = summarizeToolInput(toolArgs || {});
+  const event = {
+    timestamp: new Date().toISOString(),
+    source: 'agent-hook',
+    ide_app: 'opencode',
+    event_type: 'tool.execute.before',
+    severity: violation ? 'high' : 'info',
+    ...buildEnvelopeMeta(),
+    policy_mode: mode,
+    details: {
+      tool_name: toolName || null,
+      tool_input: summarizedInput,
+      command_len: commandLen,
+      command_sha256: commandSha256,
+      input_truncated: Boolean(fieldTruncated),
+      cwd: sessionCwd,
+      decision: blocked ? 'deny' : violation ? 'audit' : 'allow',
+      reason: violation || null,
+    },
+  };
+  writeLogBestEffort(targetLog, event);
+  return { allowed: !blocked, violation, blocked };
+}
+
+export function buildEnvelopeMeta() {
   return {
     schema_version: SCHEMA_VERSION,
     hook_version: HOOK_VERSION,
@@ -483,7 +533,11 @@ function handleInput() {
       }
     }
     const blocked = Boolean(
-      violation && (intendedEventType === 'PreToolUse' || intendedEventType === 'PreInvocation') && policyMode === 'enforce',
+      violation &&
+        (intendedEventType === 'PreToolUse' ||
+          intendedEventType === 'PreInvocation' ||
+          intendedEventType === 'BeforeTool') &&
+        policyMode === 'enforce',
     );
 
     const rawCommand = extractRawCommand(toolInput);
@@ -570,6 +624,10 @@ function handleInput() {
       } else {
         process.stdout.write('{}\n');
       }
+    } else if (intendedEventType === 'BeforeTool') {
+      process.stdout.write(
+        JSON.stringify(blocked ? { decision: 'deny', reason: violation } : { decision: 'allow' }) + '\n',
+      );
     } else if (blocked && intendedEventType === 'PreToolUse') {
       process.stdout.write(
         JSON.stringify({

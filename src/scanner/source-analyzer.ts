@@ -1,9 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { Logger } from '../lib/logger';
-import { SuspiciousPattern } from '../lib/heuristics';
-import { PatternCategory } from '../lib/heuristics';
+import { createDefaultReporter, TelemetryReporter } from '../lib/runtime-host';
+import { SuspiciousPattern, PatternCategory } from '../lib/heuristics';
 import { SOURCE_RULES } from '../detection/source-rules';
 
 // Large well-known safe packages — skip to bound scan time.
@@ -21,7 +20,11 @@ const MAX_LARGE_FILE_BYTES = 25 * 1024 * 1024;
 const TAIL_SCAN_BYTES = 100 * 1024;
 
 export class SourceAnalyzer {
-  static async analyzeExtension(extensionId: string, extensionPath: string): Promise<SuspiciousPattern[]> {
+  static async analyzeExtension(
+    extensionId: string,
+    extensionPath: string,
+    reporter: TelemetryReporter = createDefaultReporter(),
+  ): Promise<SuspiciousPattern[]> {
     const patterns: SuspiciousPattern[] = [];
     const triggeredRules = new Set<string>();
     let fileCount = 0;
@@ -60,11 +63,11 @@ export class SourceAnalyzer {
     try {
       await walk(extensionPath);
     } catch (error) {
-      Logger.warn(`SourceAnalyzer: failed scanning ${extensionId}: ${error}`);
+      reporter.warn(`SourceAnalyzer: failed scanning ${extensionId}: ${error}`);
     }
 
     if (patterns.length > 0) {
-      Logger.info(
+      reporter.info(
         `SourceAnalyzer: ${extensionId} — ${patterns.length} source pattern(s) found after scanning ${fileCount} file(s)`,
       );
     }

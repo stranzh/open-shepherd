@@ -3,19 +3,31 @@
  * age-hold window and emits advisory warnings without disabling or uninstalling.
  */
 
-import * as vscode from 'vscode';
 import { ExtensionInfo } from '../events/ext-events';
 import { ExecEvent } from '../events/process-events';
 import { IntegrityRuleType, SecurityEvent, SeverityLevel } from '../events/sec-events';
-import { Extension, ExtensionsRepository } from '../extensions';
-import { Logger } from '../logger';
+import {
+  createDefaultReporter,
+  detectHostIdeApp,
+  ExtensionDescriptor,
+  getDefaultUserExtensions,
+  getVscodeAutoUpdateSetting,
+  resolveStateStore,
+  StateStore,
+  TelemetryReporter,
+} from '../runtime-host';
 import { emitEvent } from '../transport';
-import { ExtensionChangeListener } from './extension-lifecycle-service';
-import { IDEStatusService } from './ide-status-service';
+import type { ExtensionChangeListener } from './extension-lifecycle-service';
 
 export interface AgeHoldServiceOptions {
   fetchFn?: typeof fetch;
   nowFn?: () => number;
+  stateStore?: StateStore;
+  stateFilePath?: string;
+  reporter?: TelemetryReporter;
+  extensionsProvider?: () => ExtensionDescriptor[];
+  autoUpdateSetting?: unknown;
+  emitTransportEvent?: boolean;
 }
 
 export class AgeHoldService implements ExtensionChangeListener {
@@ -25,15 +37,24 @@ export class AgeHoldService implements ExtensionChangeListener {
   private static readonly MARKETPLACE_QUERY_URL =
     'https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery';
 
-  private _context: vscode.ExtensionContext | null = null;
+  private _store: StateStore | null = null;
   private _cache: Record<string, number> = {};
   private _alertedKeys = new Set<string>();
   private _fetchFn: typeof fetch;
   private _nowFn: () => number;
+  private _reporter: TelemetryReporter;
+  private _extensionsProvider: () => ExtensionDescriptor[];
+  private _options?: AgeHoldServiceOptions;
 
   constructor(options?: AgeHoldServiceOptions) {
+    this._options = options;
     this._fetchFn = options?.fetchFn ?? globalThis.fetch;
     this._nowFn = options?.nowFn ?? (() => Date.now());
+    this._reporter = options?.reporter ?? createDefaultReporter();
+    this._extensionsProvider = options?.extensionsProvider ?? getDefaultUserExtensions;
+    if (options?.stateStore) {
+      this._store = options.stateStore;
+    }
   }
 
   static getInstance(): AgeHoldService {
@@ -43,30 +64,32 @@ export class AgeHoldService implements ExtensionChangeListener {
     return AgeHoldService._instance;
   }
 
-  async initialize(context: vscode.ExtensionContext): Promise<void> {
-    this._context = context;
-    const saved = context.globalState.get<Record<string, number>>(AgeHoldService.STORAGE_KEY);
+  async initialize(contextOrStore?: unknown): Promise<void> {
+    this._store = resolveStateStore(contextOrStore ?? this._options?.stateStore, this._options?.stateFilePath);
+    const saved = this._store.get<Record<string, number>>(AgeHoldService.STORAGE_KEY);
     if (saved && typeof saved === 'object') {
       this._cache = { ...saved };
     }
 
-    const autoUpdate = vscode.workspace.getConfiguration('extensions').get('autoUpdate');
+    const autoUpdate =
+      this._options?.autoUpdateSetting !== undefined ? this._options.autoUpdateSetting : getVscodeAutoUpdateSetting();
     if (autoUpdate === true || autoUpdate === 'onlyEnabledExtensions') {
-      Logger.warn(
+      this._reporter.warn(
         'AgeHoldService: extensions.autoUpdate is enabled; automatic updates may bypass 48-hour age-hold review.',
       );
     }
 
     await this.checkExtensions();
-    Logger.info('AgeHoldService: Initialized');
+    this._reporter.info('AgeHoldService: Initialized');
   }
 
   async onExtensionChange(): Promise<void> {
     await this.checkExtensions();
   }
 
-  async checkExtensions(): Promise<void> {
-    const extensions = ExtensionsRepository.getInstance().getUserExtensions();
+  async checkExtensions(): Promise<SecurityEvent[]> {
+    const extensions = this._extensionsProvider();
+    const emitted: SecurityEvent[] = [];
     let dirty = false;
 
     for (const ext of extensions) {
@@ -86,7 +109,7 @@ export class AgeHoldService implements ExtensionChangeListener {
       const ageMs = this._nowFn() - lastUpdatedMs;
       if (ageMs < AgeHoldService.AGE_HOLD_MS && !this._alertedKeys.has(cacheKey)) {
         this._alertedKeys.add(cacheKey);
-        Logger.warn(
+        this._reporter.warn(
           `AgeHoldService: Extension ${ext.id} was updated within the 48-hour age-hold window (ageMs=${ageMs}).`,
         );
 
@@ -101,23 +124,30 @@ export class AgeHoldService implements ExtensionChangeListener {
             severity: SeverityLevel.MEDIUM,
           },
         ]);
-        await IDEStatusService.emitSecurityEvent(secEvent).catch(() => {});
+        emitted.push(secEvent);
+        if (this._reporter.emitSecurityEvent) {
+          await this._reporter.emitSecurityEvent(secEvent).catch(() => {});
+        }
 
-        emitEvent({
-          source: 'vscode',
-          event_type: 'extension_age_hold_violation',
-          severity: 'warn',
-          details: { extensionId: ext.id, displayName: ext.displayName, lastUpdatedMs, ageMs },
-        });
+        if (this._options?.emitTransportEvent !== false) {
+          emitEvent({
+            source: ext.ide === 'zed' ? 'zed' : 'vscode',
+            ide_app: ext.ide ?? detectHostIdeApp(),
+            event_type: 'extension_age_hold_violation',
+            severity: 'warn',
+            details: { extensionId: ext.id, displayName: ext.displayName, lastUpdatedMs, ageMs },
+          });
+        }
       }
     }
 
-    if (dirty && this._context) {
-      await this._context.globalState.update(AgeHoldService.STORAGE_KEY, this._cache);
+    if (dirty && this._store) {
+      await this._store.update(AgeHoldService.STORAGE_KEY, this._cache);
     }
+    return emitted;
   }
 
-  private async fetchLastUpdatedMs(ext: Extension): Promise<number | null> {
+  private async fetchLastUpdatedMs(ext: ExtensionDescriptor): Promise<number | null> {
     if (!this._fetchFn) {
       return null;
     }
@@ -140,7 +170,7 @@ export class AgeHoldService implements ExtensionChangeListener {
     return null;
   }
 
-  private extractPublisherAndName(ext: Extension): [string | undefined, string | undefined] {
+  private extractPublisherAndName(ext: ExtensionDescriptor): [string | undefined, string | undefined] {
     if (ext.displayName && ext.displayName.includes('.')) {
       const dotIdx = ext.displayName.indexOf('.');
       return [ext.displayName.slice(0, dotIdx), ext.displayName.slice(dotIdx + 1)];

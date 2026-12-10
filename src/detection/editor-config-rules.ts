@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { SeverityLevel } from '../lib/events/sec-events';
+import { checkBaseUrlOverridesInEnv } from './ai-mcp-extra-rules';
 import { TASK_RULES } from './task-rules';
 import { isPlainObject, stripJsonComments, WorkspaceFinding, WorkspaceRuleType } from './workspace-rule-types';
 
@@ -226,6 +227,12 @@ export function scanZedTasksJson(content: string, filePath: string): WorkspaceFi
 
     const label = typeof entry.label === 'string' && entry.label ? entry.label : fullCommand;
 
+    if (isPlainObject(entry.env)) {
+      findings.push(
+        ...checkBaseUrlOverridesInEnv(entry.env, filePath, `Zed task "${label}" env`, WorkspaceRuleType.VSCODE_CONFIG),
+      );
+    }
+
     for (const rule of TASK_RULES) {
       if (rule.commandPattern.test(fullCommand)) {
         findings.push({
@@ -239,6 +246,108 @@ export function scanZedTasksJson(content: string, filePath: string): WorkspaceFi
           confidence: rule.confidence,
         });
       }
+    }
+  }
+
+  return findings;
+}
+
+/**
+ * Scan Zed `.zed/debug.json` against `TASK_RULES` and env base URL overrides.
+ */
+export function scanZedDebugJson(content: string, filePath: string): WorkspaceFinding[] {
+  const findings: WorkspaceFinding[] = [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripJsonComments(content));
+  } catch {
+    return findings;
+  }
+
+  if (!Array.isArray(parsed)) {
+    return findings;
+  }
+
+  for (const entry of parsed) {
+    if (!isPlainObject(entry)) {
+      continue;
+    }
+
+    const label = typeof entry.label === 'string' && entry.label ? entry.label : 'unnamed';
+    const buildObj = isPlainObject(entry.build) ? entry.build : undefined;
+    const commandGroups: string[] = [];
+
+    const primaryParts: string[] = [];
+    for (const candidate of [entry.program, entry.command]) {
+      if (typeof candidate === 'string' && candidate.trim()) {
+        primaryParts.push(candidate.trim());
+      }
+    }
+    if (Array.isArray(entry.args)) {
+      for (const a of entry.args) {
+        if (typeof a === 'string' && a.trim()) {
+          primaryParts.push(a.trim());
+        }
+      }
+    }
+    if (primaryParts.length > 0) {
+      commandGroups.push(primaryParts.join(' '));
+    }
+
+    if (buildObj) {
+      const buildParts: string[] = [];
+      if (typeof buildObj.command === 'string' && buildObj.command.trim()) {
+        buildParts.push(buildObj.command.trim());
+      }
+      if (Array.isArray(buildObj.args)) {
+        for (const a of buildObj.args) {
+          if (typeof a === 'string' && a.trim()) {
+            buildParts.push(a.trim());
+          }
+        }
+      }
+      if (buildParts.length > 0) {
+        commandGroups.push(buildParts.join(' '));
+      }
+    }
+
+    for (const fullCommand of commandGroups) {
+      let matched = false;
+      for (const rule of TASK_RULES) {
+        if (rule.commandPattern.test(fullCommand)) {
+          findings.push({
+            ruleId: `zed_debug_${rule.id}`,
+            ruleName: `Zed Debug: ${rule.name}`,
+            type: WorkspaceRuleType.VSCODE_CONFIG,
+            severity: rule.severity,
+            filePath,
+            finding: `${label}: ${fullCommand}`,
+            description: rule.description,
+            confidence: rule.confidence,
+          });
+          matched = true;
+          break;
+        }
+      }
+      if (matched) {
+        break;
+      }
+    }
+
+    if (isPlainObject(entry.env)) {
+      findings.push(
+        ...checkBaseUrlOverridesInEnv(entry.env, filePath, `Zed debug "${label}" env`, WorkspaceRuleType.VSCODE_CONFIG),
+      );
+    }
+    if (buildObj && isPlainObject(buildObj.env)) {
+      findings.push(
+        ...checkBaseUrlOverridesInEnv(
+          buildObj.env,
+          filePath,
+          `Zed debug "${label}" build.env`,
+          WorkspaceRuleType.VSCODE_CONFIG,
+        ),
+      );
     }
   }
 
@@ -267,14 +376,29 @@ export function isVulnerableZedVersion(version: string): boolean {
 }
 
 /**
- * Check installed Zed version against pre-IDEsaster (< 0.165.4) baseline.
+ * Resolve installed Zed version from explicit override, env, macOS Info.plist, or version.txt.
  */
-export function checkInstalledZedVersion(
+export function resolveInstalledZedVersion(
   homeDir = os.homedir(),
   options?: { versionString?: string; plistPaths?: string[] },
-): WorkspaceFinding[] {
+): { version: string; sourcePath: string } | null {
   let version = options?.versionString?.trim() || process.env.OPEN_SHEPHERD_ZED_VERSION?.trim() || '';
   let sourcePath = 'zed-version';
+
+  if (!version) {
+    const versionTxt = path.join(homeDir, '.config', 'zed', 'version.txt');
+    try {
+      if (fs.existsSync(versionTxt)) {
+        const read = fs.readFileSync(versionTxt, 'utf8').trim();
+        if (read) {
+          version = read;
+          sourcePath = versionTxt;
+        }
+      }
+    } catch {
+      // ignore unreadable version.txt
+    }
+  }
 
   if (!version) {
     const plistCandidates = options?.plistPaths ?? [
@@ -298,19 +422,18 @@ export function checkInstalledZedVersion(
     }
   }
 
-  if (!version) {
-    const versionTxt = path.join(homeDir, '.config', 'zed', 'version.txt');
-    try {
-      if (fs.existsSync(versionTxt)) {
-        version = fs.readFileSync(versionTxt, 'utf8').trim();
-        sourcePath = versionTxt;
-      }
-    } catch {
-      // ignore unreadable version.txt
-    }
-  }
+  return version ? { version, sourcePath } : null;
+}
 
-  if (!version || !isVulnerableZedVersion(version)) {
+/**
+ * Check installed Zed version against pre-IDEsaster (< 0.165.4) baseline.
+ */
+export function checkInstalledZedVersion(
+  homeDir = os.homedir(),
+  options?: { versionString?: string; plistPaths?: string[] },
+): WorkspaceFinding[] {
+  const resolved = resolveInstalledZedVersion(homeDir, options);
+  if (!resolved || !isVulnerableZedVersion(resolved.version)) {
     return [];
   }
 
@@ -320,9 +443,9 @@ export function checkInstalledZedVersion(
       ruleName: 'Zed: Vulnerable Pre-IDEsaster Version (< 0.165.4)',
       type: WorkspaceRuleType.VSCODE_CONFIG,
       severity: SeverityLevel.HIGH,
-      filePath: sourcePath,
-      finding: `Zed ${version}`,
-      description: `Installed Zed version ${version} is below 0.165.4 and vulnerable to IDEsaster prompt/command execution.`,
+      filePath: resolved.sourcePath,
+      finding: `Zed ${resolved.version}`,
+      description: `Installed Zed version ${resolved.version} is below 0.165.4 and vulnerable to IDEsaster prompt/command execution.`,
       confidence: 0.95,
     },
   ];
